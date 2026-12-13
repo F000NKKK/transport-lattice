@@ -5,7 +5,8 @@ use std::{
 
 use async_lattice::io::{AsyncRead, write_all};
 use transport_lattice_platform::{
-    TcpBind, TcpConnection, TcpConnector, TcpListener, UdpBind, UdpSocket,
+    ConnectedUdpSocket, TcpBind, TcpConnection, TcpConnector, TcpListener, UdpBind, UdpConnect,
+    UdpSocket,
 };
 
 use super::*;
@@ -20,7 +21,7 @@ fn tcp_loopback_splits_without_copying_payload() {
                 .await
                 .unwrap();
             let server = listener.local_addr().unwrap();
-            let client = provider.connect(server).await.unwrap();
+            let client = TcpConnector::connect(&provider, server).await.unwrap();
             let accepted = listener.accept().await.unwrap();
             assert_eq!(accepted.peer_addr().unwrap(), client.local_addr().unwrap());
             let (mut reader, _) = accepted.split();
@@ -82,5 +83,35 @@ fn udp_ipv6_exact_fit_truncation_and_empty_datagrams() {
                 "[::1]:0".parse().unwrap(),
             ),
         )
+        .unwrap();
+}
+
+#[test]
+fn connected_udp_filters_unrelated_peers_and_reports_truncation() {
+    let reactor = Reactor::new().unwrap();
+    let provider = LinuxProvider::new(reactor.clone());
+    reactor
+        .block_on_until(Instant::now() + Duration::from_secs(5), async {
+            let local = "127.0.0.1:0".parse().unwrap();
+            let peer = UdpBind::bind(&provider, local).await.unwrap();
+            let outsider = UdpBind::bind(&provider, local).await.unwrap();
+            let client = UdpConnect::connect(&provider, local, peer.local_addr().unwrap())
+                .await
+                .unwrap();
+            client.send(b"query").await.unwrap();
+            let mut buffer = [0; 8];
+            let request = peer.recv_from(&mut buffer).await.unwrap();
+            assert_eq!(&buffer[..request.len], b"query");
+            outsider.send_to(b"wrong", request.peer).await.unwrap();
+            peer.send_to(b"answer", request.peer).await.unwrap();
+            let answer = client.recv(&mut buffer[..3]).await.unwrap();
+            assert_eq!(answer.peer, peer.local_addr().unwrap());
+            assert!(answer.truncated);
+            assert_eq!(&buffer[..answer.len], b"ans");
+            peer.send_to(b"", request.peer).await.unwrap();
+            let empty = client.recv(&mut buffer).await.unwrap();
+            assert_eq!(empty.len, 0);
+            assert!(!empty.truncated);
+        })
         .unwrap();
 }

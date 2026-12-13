@@ -111,3 +111,36 @@ pub trait UdpBind: Send + Sync {
     fn bind(&self, local: SocketAddr)
     -> impl Future<Output = io::Result<Self::Socket>> + Send + '_;
 }
+
+/// A connected UDP socket. The backend must enforce the selected peer
+/// on receive; truncated datagrams are still reported explicitly.
+pub trait ConnectedUdpSocket: Send + Sync {
+    /// Actual bound local endpoint.
+    fn local_addr(&self) -> io::Result<SocketAddr>;
+
+    /// Connected remote endpoint.
+    fn peer_addr(&self) -> io::Result<SocketAddr>;
+
+    /// Sends one complete datagram to the connected peer.
+    fn send<'a>(&'a self, data: &'a [u8]) -> impl Future<Output = io::Result<()>> + Send + 'a;
+
+    /// Receives one datagram from the connected peer.
+    fn recv<'a>(
+        &'a self,
+        buffer: &'a mut [u8],
+    ) -> impl Future<Output = io::Result<ReceivedDatagram>> + Send + 'a;
+}
+
+/// Creates a connected UDP socket without blocking an executor.
+/// Cancellation must release an unreturned socket.
+pub trait UdpConnect: Send + Sync {
+    /// Concrete connected socket.
+    type Socket: ConnectedUdpSocket;
+
+    /// Binds locally and associates the remote peer.
+    fn connect(
+        &self,
+        local: SocketAddr,
+        remote: SocketAddr,
+    ) -> impl Future<Output = io::Result<Self::Socket>> + Send + '_;
+}

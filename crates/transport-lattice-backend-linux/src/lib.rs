@@ -11,7 +11,7 @@ mod udp;
 
 pub use async_lattice::native::Reactor;
 pub use tcp::{LinuxTcpConnection, LinuxTcpListener, TcpReadHalf, TcpWriteHalf};
-pub use udp::LinuxUdpSocket;
+pub use udp::{LinuxConnectedUdpSocket, LinuxUdpSocket};
 
 /// Native Linux provider for TCP connections, listeners and UDP sockets.
 #[derive(Clone)]

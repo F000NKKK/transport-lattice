@@ -6,7 +6,7 @@ use std::{
 };
 
 use async_lattice::native::Registered;
-use transport_lattice_platform::{ReceivedDatagram, UdpBind};
+use transport_lattice_platform::{ConnectedUdpSocket, ReceivedDatagram, UdpBind, UdpConnect};
 
 use crate::LinuxProvider;
 
@@ -116,5 +116,44 @@ fn decode_address(
             .into())
         }
         _ => Err(io::ErrorKind::InvalidData.into()),
+    }
+}
+
+
+/// Connected Linux UDP socket. The kernel filters incoming peers.
+pub struct LinuxConnectedUdpSocket(Registered<UdpSocket>);
+
+impl UdpConnect for LinuxProvider {
+    type Socket = LinuxConnectedUdpSocket;
+
+    async fn connect(&self, local: SocketAddr, remote: SocketAddr) -> io::Result<Self::Socket> {
+        let socket = UdpSocket::bind(local)?;
+        socket.set_nonblocking(true)?;
+        socket.connect(remote)?;
+        Ok(LinuxConnectedUdpSocket(self.reactor.register(socket)?))
+    }
+}
+
+impl ConnectedUdpSocket for LinuxConnectedUdpSocket {
+    fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.0.get_ref().local_addr()
+    }
+
+    fn peer_addr(&self) -> io::Result<SocketAddr> {
+        self.0.get_ref().peer_addr()
+    }
+
+    async fn send(&self, data: &[u8]) -> io::Result<()> {
+        let written = self.0.write_with(|socket| socket.send(data)).await?;
+        if written != data.len() {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        Ok(())
+    }
+
+    async fn recv(&self, buffer: &mut [u8]) -> io::Result<ReceivedDatagram> {
+        self.0
+            .read_with(|socket| recv_datagram(socket, buffer))
+            .await
     }
 }
