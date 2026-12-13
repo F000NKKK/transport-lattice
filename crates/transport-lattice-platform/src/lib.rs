@@ -108,8 +108,6 @@ pub trait UdpBind: Send + Sync {
     type Socket: UdpSocket;
 
     /// Binds a datagram socket.
-    fn bind(
-        &self,
-        local: SocketAddr,
-    ) -> impl Future<Output = io::Result<Self::Socket>> + Send + '_;
+    fn bind(&self, local: SocketAddr)
+    -> impl Future<Output = io::Result<Self::Socket>> + Send + '_;
 }

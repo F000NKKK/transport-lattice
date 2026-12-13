@@ -14,3 +14,4 @@ transport-lattice-model = { path = "crates/transport-lattice-model", version = "
 transport-lattice-tcp = { path = "crates/transport-lattice-tcp", version = "0.1.0" }
 transport-lattice-udp = { path = "crates/transport-lattice-udp", version = "0.1.0" }
 transport-lattice-platform = { path = "crates/transport-lattice-platform", version = "0.1.0" }
+transport-lattice-backend-linux = { path = "crates/transport-lattice-backend-linux", version = "0.1.0" }

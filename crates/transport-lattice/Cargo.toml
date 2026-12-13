@@ -12,3 +12,10 @@ transport-lattice-model.workspace = true
 transport-lattice-tcp.workspace = true
 transport-lattice-udp.workspace = true
 transport-lattice-platform.workspace = true
+
+[features]
+default = []
+native = ["dep:transport-lattice-backend-linux"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+transport-lattice-backend-linux = { workspace = true, optional = true }
