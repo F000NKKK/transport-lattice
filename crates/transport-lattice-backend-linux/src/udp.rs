@@ -5,20 +5,22 @@ use std::{
     os::fd::AsRawFd,
 };
 
-use async_io::Async;
+use async_lattice_backend_linux::Registered;
 use transport_lattice_platform::{ReceivedDatagram, UdpBind};
 
 use crate::LinuxProvider;
 
 /// Native UDP socket. The Linux receive path distinguishes truncated packets
 /// from exact-fit packets without a temporary payload allocation.
-pub struct LinuxUdpSocket(Async<UdpSocket>);
+pub struct LinuxUdpSocket(Registered<UdpSocket>);
 
 impl UdpBind for LinuxProvider {
     type Socket = LinuxUdpSocket;
 
     async fn bind(&self, local: SocketAddr) -> io::Result<Self::Socket> {
-        Ok(LinuxUdpSocket(Async::new(UdpSocket::bind(local)?)?))
+        let socket = UdpSocket::bind(local)?;
+        socket.set_nonblocking(true)?;
+        Ok(LinuxUdpSocket(self.reactor.register(socket)?))
     }
 }
 

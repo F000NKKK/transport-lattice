@@ -4,23 +4,23 @@ use std::{
     sync::Arc,
 };
 
-use async_io::Async;
+use async_lattice_backend_linux::Registered;
 use async_lattice::io::{AsyncRead, AsyncWrite};
 use transport_lattice_platform::{TcpBind, TcpConnection, TcpConnector};
 
 use crate::LinuxProvider;
 
 /// Connected native TCP socket.
-pub struct LinuxTcpConnection(Async<TcpStream>);
+pub struct LinuxTcpConnection(Registered<TcpStream>);
 
 /// Native TCP listener.
-pub struct LinuxTcpListener(Async<TcpListener>);
+pub struct LinuxTcpListener(Registered<TcpListener>);
 
 /// Read half of a reactor-registered TCP socket.
-pub struct TcpReadHalf(Arc<Async<TcpStream>>);
+pub struct TcpReadHalf(Arc<Registered<TcpStream>>);
 
 /// Write half of the same socket, independently usable.
-pub struct TcpWriteHalf(Arc<Async<TcpStream>>);
+pub struct TcpWriteHalf(Arc<Registered<TcpStream>>);
 
 impl TcpConnection for LinuxTcpConnection {
     type Reader = TcpReadHalf;
@@ -73,7 +73,7 @@ impl TcpConnector for LinuxProvider {
     type Connection = LinuxTcpConnection;
 
     async fn connect(&self, remote: SocketAddr) -> io::Result<Self::Connection> {
-        let socket = Async::<TcpStream>::connect(remote).await?;
+        let socket = crate::connect::connect(&self.reactor, remote).await?;
         socket.get_ref().set_nodelay(true)?;
         Ok(LinuxTcpConnection(socket))
     }
@@ -83,7 +83,9 @@ impl TcpBind for LinuxProvider {
     type Listener = LinuxTcpListener;
 
     async fn bind(&self, local: SocketAddr) -> io::Result<Self::Listener> {
-        let listener = Async::new(TcpListener::bind(local)?)?;
+        let listener = TcpListener::bind(local)?;
+        listener.set_nonblocking(true)?;
+        let listener = self.reactor.register(listener)?;
         Ok(LinuxTcpListener(listener))
     }
 }
@@ -96,8 +98,9 @@ impl transport_lattice_platform::TcpListener for LinuxTcpListener {
     }
 
     async fn accept(&self) -> io::Result<Self::Connection> {
-        let (socket, _) = self.0.accept().await?;
-        socket.get_ref().set_nodelay(true)?;
-        Ok(LinuxTcpConnection(socket))
+        let (socket, _) = self.0.read_with(TcpListener::accept).await?;
+        socket.set_nonblocking(true)?;
+        socket.set_nodelay(true)?;
+        Ok(LinuxTcpConnection(self.0.reactor().register(socket)?))
     }
 }

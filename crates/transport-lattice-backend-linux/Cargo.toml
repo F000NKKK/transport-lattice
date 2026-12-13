@@ -10,5 +10,5 @@ description = "Native Linux TCP and UDP sockets for Transport Lattice."
 [target.'cfg(target_os = "linux")'.dependencies]
 async-lattice.workspace = true
 transport-lattice-platform.workspace = true
-async-io = "2.6"
+async-lattice-backend-linux.workspace = true
 libc = "0.2.189"

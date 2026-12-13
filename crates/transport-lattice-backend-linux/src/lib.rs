@@ -1,19 +1,30 @@
 //! Linux native sockets with executor-independent readiness.
 //!
-//! The reactor is an explicit backend dependency, not a requirement of the
+//! The Async Lattice reactor is an explicit backend dependency, not a requirement of the
 //! protocol crates or provider contracts.
 #![cfg(target_os = "linux")]
 #![warn(missing_docs)]
 
+mod connect;
 mod tcp;
 mod udp;
 
+pub use async_lattice_backend_linux::Reactor;
 pub use tcp::{LinuxTcpConnection, LinuxTcpListener, TcpReadHalf, TcpWriteHalf};
 pub use udp::LinuxUdpSocket;
 
 /// Native Linux provider for TCP connections, listeners and UDP sockets.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct LinuxProvider;
+#[derive(Clone)]
+pub struct LinuxProvider {
+    reactor: Reactor,
+}
+
+impl LinuxProvider {
+    /// Uses an application-owned Async Lattice reactor.
+    pub fn new(reactor: Reactor) -> Self {
+        Self { reactor }
+    }
+}
 
 #[cfg(test)]
 mod tests;
