@@ -5,8 +5,8 @@ use std::{
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
 };
 
-use async_lattice::readiness::{Interest, ReadySource};
 use async_lattice::native::{Reactor, Registered};
+use async_lattice::readiness::{Interest, ReadySource};
 
 pub(crate) async fn connect(
     reactor: &Reactor,

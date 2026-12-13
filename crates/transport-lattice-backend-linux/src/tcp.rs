@@ -4,8 +4,8 @@ use std::{
     sync::Arc,
 };
 
-use async_lattice::native::Registered;
 use async_lattice::io::{AsyncRead, AsyncWrite};
+use async_lattice::native::Registered;
 use transport_lattice_platform::{TcpBind, TcpConnection, TcpConnector};
 
 use crate::LinuxProvider;

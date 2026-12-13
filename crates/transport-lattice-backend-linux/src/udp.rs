@@ -85,7 +85,10 @@ fn recv_datagram(socket: &UdpSocket, buffer: &mut [u8]) -> io::Result<ReceivedDa
     })
 }
 
-fn decode_address(storage: &libc::sockaddr_storage, len: libc::socklen_t) -> io::Result<SocketAddr> {
+fn decode_address(
+    storage: &libc::sockaddr_storage,
+    len: libc::socklen_t,
+) -> io::Result<SocketAddr> {
     if (len as usize) > size_of::<libc::sockaddr_storage>() {
         return Err(io::ErrorKind::InvalidData.into());
     }
