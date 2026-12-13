@@ -1,0 +1,124 @@
+//! Borrowed TCP segment parsing without socket or runtime dependencies.
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+/// Fixed TCP header length.
+pub const MIN_HEADER_LEN: usize = 20;
+
+/// Structural validation error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SegmentError {
+    /// Segment is shorter than its header.
+    Truncated,
+    /// Data offset is below the minimum header size.
+    HeaderLength,
+}
+
+impl core::fmt::Display for SegmentError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::Truncated => "truncated TCP segment",
+            Self::HeaderLength => "invalid TCP data offset",
+        })
+    }
+}
+
+impl std::error::Error for SegmentError {}
+
+/// Structurally validated segment. Caller supplies a complete IP payload;
+/// checksum verification and TCP state processing are separate operations.
+#[derive(Debug)]
+pub struct TcpSegmentRef<'a> {
+    bytes: &'a [u8],
+    header_len: usize,
+}
+
+impl<'a> TcpSegmentRef<'a> {
+    /// Validates the fixed header and data offset.
+    pub fn parse(bytes: &'a [u8]) -> Result<Self, SegmentError> {
+        if bytes.len() < MIN_HEADER_LEN {
+            return Err(SegmentError::Truncated);
+        }
+        let header_len = usize::from(bytes[12] >> 4) * 4;
+        if header_len < MIN_HEADER_LEN {
+            return Err(SegmentError::HeaderLength);
+        }
+        if bytes.len() < header_len {
+            return Err(SegmentError::Truncated);
+        }
+        Ok(Self { bytes, header_len })
+    }
+
+    /// Source port.
+    pub fn source_port(&self) -> u16 {
+        u16::from_be_bytes([self.bytes[0], self.bytes[1]])
+    }
+
+    /// Destination port.
+    pub fn destination_port(&self) -> u16 {
+        u16::from_be_bytes([self.bytes[2], self.bytes[3]])
+    }
+
+    /// Sequence number.
+    pub fn sequence(&self) -> u32 {
+        u32::from_be_bytes(self.bytes[4..8].try_into().expect("validated header"))
+    }
+
+    /// Acknowledgment number.
+    pub fn acknowledgment(&self) -> u32 {
+        u32::from_be_bytes(self.bytes[8..12].try_into().expect("validated header"))
+    }
+
+    /// Eight traditional TCP control flags, in wire order.
+    pub fn flags(&self) -> u8 {
+        self.bytes[13]
+    }
+
+    /// Advertised receive window.
+    pub fn window(&self) -> u16 {
+        u16::from_be_bytes([self.bytes[14], self.bytes[15]])
+    }
+
+    /// Wire checksum (not verified by parsing).
+    pub fn checksum(&self) -> u16 {
+        u16::from_be_bytes([self.bytes[16], self.bytes[17]])
+    }
+
+    /// Borrowed TCP options, not decoded.
+    pub fn options(&self) -> &'a [u8] {
+        &self.bytes[MIN_HEADER_LEN..self.header_len]
+    }
+
+    /// Borrowed application data.
+    pub fn payload(&self) -> &'a [u8] {
+        &self.bytes[self.header_len..]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checks_offset_before_accessing_payload() {
+        let mut bytes = [0; 27];
+        assert!(matches!(
+            TcpSegmentRef::parse(&bytes),
+            Err(SegmentError::HeaderLength)
+        ));
+        bytes[12] = 0x80;
+        assert!(matches!(
+            TcpSegmentRef::parse(&bytes),
+            Err(SegmentError::Truncated)
+        ));
+        bytes[12] = 0x60;
+        bytes[2..4].copy_from_slice(&443u16.to_be_bytes());
+        bytes[13] = 0x12;
+        let segment = TcpSegmentRef::parse(&bytes).unwrap();
+        assert_eq!(segment.destination_port(), 443);
+        assert_eq!(segment.flags(), 0x12);
+        assert_eq!(segment.options().len(), 4);
+        assert_eq!(segment.payload().len(), 3);
+        assert_eq!(segment.payload().as_ptr(), bytes[24..].as_ptr());
+    }
+}

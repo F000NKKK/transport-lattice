@@ -1,5 +1,5 @@
 # Transport Lattice
 
-Transport protocol engines and native socket provider contracts.
+Typed transport protocols and runtime-independent socket contracts. The initial workspace contains TCP/UDP structural packet views, validated port ranges, and concrete-future provider traits using Async Lattice. Native Linux, Windows and Darwin backends, checksums and transport state machines are not implemented yet.
 
-MPL-2.0. Rust edition 2024.
+[Architecture](ARCHITECTURE.md) · [Русский](README.ru.md)
