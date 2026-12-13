@@ -119,7 +119,6 @@ fn decode_address(
     }
 }
 
-
 /// Connected Linux UDP socket. The kernel filters incoming peers.
 pub struct LinuxConnectedUdpSocket(Registered<UdpSocket>);
 
