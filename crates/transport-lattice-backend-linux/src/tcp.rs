@@ -4,7 +4,7 @@ use std::{
     sync::Arc,
 };
 
-use async_lattice_backend_linux::Registered;
+use async_lattice::native::Registered;
 use async_lattice::io::{AsyncRead, AsyncWrite};
 use transport_lattice_platform::{TcpBind, TcpConnection, TcpConnector};
 

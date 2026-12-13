@@ -9,7 +9,7 @@ mod connect;
 mod tcp;
 mod udp;
 
-pub use async_lattice_backend_linux::Reactor;
+pub use async_lattice::native::Reactor;
 pub use tcp::{LinuxTcpConnection, LinuxTcpListener, TcpReadHalf, TcpWriteHalf};
 pub use udp::LinuxUdpSocket;
 

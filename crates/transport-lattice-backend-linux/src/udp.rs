@@ -5,7 +5,7 @@ use std::{
     os::fd::AsRawFd,
 };
 
-use async_lattice_backend_linux::Registered;
+use async_lattice::native::Registered;
 use transport_lattice_platform::{ReceivedDatagram, UdpBind};
 
 use crate::LinuxProvider;

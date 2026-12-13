@@ -8,4 +8,4 @@ pub use transport_lattice_udp as udp;
 
 /// Default native provider for Linux, enabled by the `native` feature.
 #[cfg(all(feature = "native", target_os = "linux"))]
-pub use transport_lattice_backend_linux::LinuxProvider as NativeProvider;
+pub use transport_lattice_backend_linux::{LinuxProvider as NativeProvider, Reactor};

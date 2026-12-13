@@ -6,7 +6,7 @@ use std::{
 };
 
 use async_lattice::readiness::{Interest, ReadySource};
-use async_lattice_backend_linux::{Reactor, Registered};
+use async_lattice::native::{Reactor, Registered};
 
 pub(crate) async fn connect(
     reactor: &Reactor,
