@@ -1,11 +1,29 @@
-# Transport Lattice
+<div align="center">
+
+<a id="top"></a>
+
+# 🚚 Transport Lattice
+
+### Borrowed transport codecs and native socket providers
+
+[![CI](https://github.com/F000NKKK/transport-lattice/actions/workflows/ci.yml/badge.svg)](https://github.com/F000NKKK/transport-lattice/actions/workflows/ci.yml)
+[![License: MPL 2.0](https://img.shields.io/badge/license-MPL--2.0-blue.svg)](LICENSE)
+[![Rust](https://img.shields.io/badge/Rust-2024-orange.svg)](Cargo.toml)
+
+🇺🇸 **English** | 🇷🇺 [Русский](README.ru.md)
+
+[Architecture](ARCHITECTURE.md) • [Source](crates/) • [Development](#-development)
+
+</div>
+
+---
+
+## 📖 Overview
 
 Typed transport protocols and runtime-independent socket contracts. The workspace
 contains TCP/UDP structural packet views, validated port ranges, and concrete-future
 provider traits. Native providers use OS TCP/UDP sockets and report UDP truncation;
 packet checksum helpers and userspace transport state machines are not implemented.
-
-[Architecture](ARCHITECTURE.md) · [Русский](README.ru.md)
 
 ## Native platform backends
 
@@ -21,3 +39,12 @@ Spawn related socket futures through the same worker's RuntimeHandle.
 Native TCP writers accept ordered borrowed slices through the shared Async
 Lattice vectored-write contract. The OS may write only a prefix; the shared
 helper advances the descriptors and retries without flattening the data.
+
+## 🛠️ Development
+
+```sh
+cargo check --workspace
+cargo test --workspace
+```
+
+See the architecture and repository CI for the supported feature matrix.
