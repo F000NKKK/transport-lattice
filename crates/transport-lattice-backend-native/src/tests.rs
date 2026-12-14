@@ -39,6 +39,51 @@ fn tcp_loopback_splits_without_copying_payload() {
         .unwrap();
 }
 
+#[test]
+fn tcp_vectored_write_crosses_slice_boundaries_and_accepts_empty_input() {
+    use async_lattice::io::{AsyncWrite, write_all_vectored};
+    use std::io::IoSlice;
+
+    let reactor = Reactor::new().unwrap();
+    let provider = NativeProvider::new(reactor.clone());
+    reactor
+        .block_on_until(Instant::now() + Duration::from_secs(5), async {
+            let listener = TcpBind::bind(&provider, "127.0.0.1:0".parse().unwrap())
+                .await
+                .unwrap();
+            let client = TcpConnector::connect(&provider, listener.local_addr().unwrap())
+                .await
+                .unwrap();
+            let (_, mut writer) = client.split();
+            let (mut reader, _) = listener.accept().await.unwrap().split();
+            assert_eq!(writer.write_vectored(&[]).await.unwrap(), 0);
+            assert_eq!(
+                writer.write_vectored(&[IoSlice::new(b"")]).await.unwrap(),
+                0
+            );
+            let ranges = &mut [
+                IoSlice::new(b""),
+                IoSlice::new(b"head"),
+                IoSlice::new(b""),
+                IoSlice::new(b"body"),
+            ][..];
+            let mut remaining = ranges;
+            let written = writer.write_vectored(remaining).await.unwrap();
+            assert!(
+                (5..=8).contains(&written),
+                "native write must pass beyond the first slice: {written}"
+            );
+            IoSlice::advance_slices(&mut remaining, written);
+            write_all_vectored(&mut writer, remaining).await.unwrap();
+            let mut received = Vec::with_capacity(8);
+            while received.len() < 8 {
+                assert_ne!(reader.read_append(&mut received).await.unwrap(), 0);
+            }
+            assert_eq!(received, b"headbody");
+        })
+        .unwrap();
+}
+
 async fn udp_exchange(provider: NativeProvider, local: SocketAddr) {
     let receiver = UdpBind::bind(&provider, local).await.unwrap();
     let sender = UdpBind::bind(&provider, local).await.unwrap();

@@ -1,5 +1,5 @@
 use std::{
-    io::{self, Read, Write},
+    io::{self, IoSlice, Read, Write},
     net::{SocketAddr, TcpListener as StdTcpListener, TcpStream},
     sync::Arc,
 };
@@ -62,6 +62,16 @@ impl AsyncRead for TcpReadHalf {
 impl AsyncWrite for TcpWriteHalf {
     async fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
         self.0.write_with(|mut socket| socket.write(buffer)).await
+    }
+
+    async fn write_vectored<'a>(&'a mut self, buffers: &'a [IoSlice<'a>]) -> io::Result<usize> {
+        // Leading empty descriptors must not consume the OS iovec budget.
+        let Some(first) = buffers.iter().position(|buffer| !buffer.is_empty()) else {
+            return Ok(0);
+        };
+        self.0
+            .write_with(|mut socket| socket.write_vectored(&buffers[first..]))
+            .await
     }
 
     async fn flush(&mut self) -> io::Result<()> {

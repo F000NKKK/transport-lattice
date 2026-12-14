@@ -17,3 +17,7 @@ must pass the real loopback tests on each OS before release.
 For a multithreaded application, obtain a worker through Async Lattice's
 ThreadPoolHandle and construct a NativeProvider with that worker's reactor.
 Spawn related socket futures through the same worker's RuntimeHandle.
+
+Native TCP writers accept ordered borrowed slices through the shared Async
+Lattice vectored-write contract. The OS may write only a prefix; the shared
+helper advances the descriptors and retries without flattening the data.
