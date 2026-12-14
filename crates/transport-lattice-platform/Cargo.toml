@@ -7,5 +7,10 @@ license.workspace = true
 repository.workspace = true
 description = "Runtime-neutral transport provider contracts."
 
+[features]
+linux = ["async-lattice/linux"]
+windows = ["async-lattice/windows"]
+macos = ["async-lattice/macos"]
+
 [dependencies]
 async-lattice.workspace = true
