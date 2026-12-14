@@ -115,3 +115,56 @@ fn connected_udp_filters_unrelated_peers_and_reports_truncation() {
         })
         .unwrap();
 }
+
+#[test]
+fn tcp_round_trip_between_two_native_workers() {
+    use std::{num::NonZeroUsize, sync::mpsc, thread};
+
+    use async_lattice::{executor::TaskSpawner, native::ThreadPool, runtime::oneshot};
+
+    let owner = ThreadPool::new(NonZeroUsize::new(2).unwrap()).unwrap();
+    let pool = owner.handle();
+    let server = pool.next_worker().unwrap();
+    let client = pool.next_worker().unwrap();
+    let (listen, address) = oneshot::channel();
+    let (done, completed) = mpsc::channel();
+    let server_done = done.clone();
+
+    let provider = NativeProvider::new(server.reactor().clone());
+    server.spawn_task(async move {
+        let listener = TcpBind::bind(&provider, "127.0.0.1:0".parse().unwrap())
+            .await
+            .unwrap();
+        listen.send(listener.local_addr().unwrap()).unwrap();
+        let connection = listener.accept().await.unwrap();
+        let (mut reader, mut writer) = connection.split();
+        let mut bytes = Vec::with_capacity(3);
+        while bytes.len() < 3 {
+            assert_ne!(reader.read_append(&mut bytes).await.unwrap(), 0);
+        }
+        assert_eq!(&bytes, b"ask");
+        write_all(&mut writer, b"ack").await.unwrap();
+        server_done.send(thread::current().id()).unwrap();
+    });
+
+    let provider = NativeProvider::new(client.reactor().clone());
+    client.spawn_task(async move {
+        let connection = TcpConnector::connect(&provider, address.await.unwrap())
+            .await
+            .unwrap();
+        let (mut reader, mut writer) = connection.split();
+        write_all(&mut writer, b"ask").await.unwrap();
+        let mut bytes = Vec::with_capacity(3);
+        while bytes.len() < 3 {
+            assert_ne!(reader.read_append(&mut bytes).await.unwrap(), 0);
+        }
+        assert_eq!(&bytes, b"ack");
+        done.send(thread::current().id()).unwrap();
+    });
+
+    let limit = Duration::from_secs(5);
+    let server_or_client = completed.recv_timeout(limit).unwrap();
+    let other = completed.recv_timeout(limit).unwrap();
+    assert_ne!(server_or_client, other);
+    owner.shutdown().unwrap();
+}
