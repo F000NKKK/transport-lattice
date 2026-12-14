@@ -6,7 +6,9 @@ use std::{
 };
 
 use async_lattice::native::Registered;
-use transport_lattice_platform::{ConnectedUdpSocket as ConnectedContract, ReceivedDatagram, UdpBind, UdpConnect};
+use transport_lattice_platform::{
+    ConnectedUdpSocket as ConnectedContract, ReceivedDatagram, UdpBind, UdpConnect,
+};
 
 use crate::UnixProvider;
 
