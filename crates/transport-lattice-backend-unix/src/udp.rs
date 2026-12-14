@@ -1,30 +1,30 @@
 use std::{
     io,
     mem::{size_of, zeroed},
-    net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6, UdpSocket},
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6, UdpSocket as StdUdpSocket},
     os::fd::AsRawFd,
 };
 
 use async_lattice::native::Registered;
-use transport_lattice_platform::{ConnectedUdpSocket, ReceivedDatagram, UdpBind, UdpConnect};
+use transport_lattice_platform::{ConnectedUdpSocket as ConnectedContract, ReceivedDatagram, UdpBind, UdpConnect};
 
-use crate::LinuxProvider;
+use crate::UnixProvider;
 
-/// Native UDP socket. The Linux receive path distinguishes truncated packets
+/// Native UDP socket. The native receive path distinguishes truncated packets
 /// from exact-fit packets without a temporary payload allocation.
-pub struct LinuxUdpSocket(Registered<UdpSocket>);
+pub struct UdpSocket(Registered<StdUdpSocket>);
 
-impl UdpBind for LinuxProvider {
-    type Socket = LinuxUdpSocket;
+impl UdpBind for UnixProvider {
+    type Socket = UdpSocket;
 
     async fn bind(&self, local: SocketAddr) -> io::Result<Self::Socket> {
-        let socket = UdpSocket::bind(local)?;
+        let socket = StdUdpSocket::bind(local)?;
         socket.set_nonblocking(true)?;
-        Ok(LinuxUdpSocket(self.reactor.register(socket)?))
+        Ok(UdpSocket(self.reactor.register(socket)?))
     }
 }
 
-impl transport_lattice_platform::UdpSocket for LinuxUdpSocket {
+impl transport_lattice_platform::UdpSocket for UdpSocket {
     fn local_addr(&self) -> io::Result<SocketAddr> {
         self.0.get_ref().local_addr()
     }
@@ -47,26 +47,24 @@ impl transport_lattice_platform::UdpSocket for LinuxUdpSocket {
     }
 }
 
-fn recv_datagram(socket: &UdpSocket, buffer: &mut [u8]) -> io::Result<ReceivedDatagram> {
+fn recv_datagram(socket: &StdUdpSocket, buffer: &mut [u8]) -> io::Result<ReceivedDatagram> {
     // SAFETY: sockaddr_storage is a C integer/byte storage type; zero is a
     // valid initial representation. The initialized buffer and address
     // storage remain valid and exclusively borrowed throughout recvfrom.
     let mut address: libc::sockaddr_storage = unsafe { zeroed() };
-    let mut address_len = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
-    let full_len = loop {
-        // SAFETY: fd belongs to the borrowed live socket; both output
-        // pointers are valid for their supplied lengths. MSG_TRUNC returns
-        // the complete datagram length without writing beyond buffer.len().
-        let result = unsafe {
-            libc::recvfrom(
-                socket.as_raw_fd(),
-                buffer.as_mut_ptr().cast(),
-                buffer.len(),
-                libc::MSG_TRUNC | libc::MSG_DONTWAIT,
-                (&raw mut address).cast(),
-                &raw mut address_len,
-            )
-        };
+    let mut iov = libc::iovec {
+        iov_base: buffer.as_mut_ptr().cast(),
+        iov_len: buffer.len(),
+    };
+    // SAFETY: all fields are initialized before recvmsg reads them.
+    let mut message: libc::msghdr = unsafe { zeroed() };
+    message.msg_name = (&raw mut address).cast();
+    message.msg_namelen = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+    message.msg_iov = &raw mut iov;
+    message.msg_iovlen = 1;
+    let len = loop {
+        // SAFETY: the live socket and exclusive output buffers remain valid.
+        let result = unsafe { libc::recvmsg(socket.as_raw_fd(), &raw mut message, 0) };
         if result >= 0 {
             break result as usize;
         }
@@ -74,14 +72,14 @@ fn recv_datagram(socket: &UdpSocket, buffer: &mut [u8]) -> io::Result<ReceivedDa
         if error.kind() != io::ErrorKind::Interrupted {
             return Err(error);
         }
-        address_len = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+        message.msg_namelen = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+        message.msg_flags = 0;
     };
-
-    let peer = decode_address(&address, address_len)?;
+    let peer = decode_address(&address, message.msg_namelen)?;
     Ok(ReceivedDatagram {
         peer,
-        len: full_len.min(buffer.len()),
-        truncated: full_len > buffer.len(),
+        len: len.min(buffer.len()),
+        truncated: message.msg_flags & libc::MSG_TRUNC != 0 || len > buffer.len(),
     })
 }
 
@@ -119,21 +117,21 @@ fn decode_address(
     }
 }
 
-/// Connected Linux UDP socket. The kernel filters incoming peers.
-pub struct LinuxConnectedUdpSocket(Registered<UdpSocket>);
+/// Connected native UDP socket. The kernel filters incoming peers.
+pub struct ConnectedUdpSocket(Registered<StdUdpSocket>);
 
-impl UdpConnect for LinuxProvider {
-    type Socket = LinuxConnectedUdpSocket;
+impl UdpConnect for UnixProvider {
+    type Socket = ConnectedUdpSocket;
 
     async fn connect(&self, local: SocketAddr, remote: SocketAddr) -> io::Result<Self::Socket> {
-        let socket = UdpSocket::bind(local)?;
+        let socket = StdUdpSocket::bind(local)?;
         socket.set_nonblocking(true)?;
         socket.connect(remote)?;
-        Ok(LinuxConnectedUdpSocket(self.reactor.register(socket)?))
+        Ok(ConnectedUdpSocket(self.reactor.register(socket)?))
     }
 }
 
-impl ConnectedUdpSocket for LinuxConnectedUdpSocket {
+impl ConnectedContract for ConnectedUdpSocket {
     fn local_addr(&self) -> io::Result<SocketAddr> {
         self.0.get_ref().local_addr()
     }

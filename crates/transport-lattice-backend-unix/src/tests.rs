@@ -9,12 +9,12 @@ use transport_lattice_platform::{
     UdpSocket,
 };
 
-use super::*;
+use super::{Reactor, UnixProvider};
 
 #[test]
 fn tcp_loopback_splits_without_copying_payload() {
     let reactor = Reactor::new().unwrap();
-    let provider = LinuxProvider::new(reactor.clone());
+    let provider = UnixProvider::new(reactor.clone());
     reactor
         .block_on_until(Instant::now() + Duration::from_secs(5), async {
             let listener = TcpBind::bind(&provider, "127.0.0.1:0".parse().unwrap())
@@ -39,7 +39,7 @@ fn tcp_loopback_splits_without_copying_payload() {
         .unwrap();
 }
 
-async fn udp_exchange(provider: LinuxProvider, local: SocketAddr) {
+async fn udp_exchange(provider: UnixProvider, local: SocketAddr) {
     let receiver = UdpBind::bind(&provider, local).await.unwrap();
     let sender = UdpBind::bind(&provider, local).await.unwrap();
     let address = receiver.local_addr().unwrap();
@@ -65,7 +65,7 @@ fn udp_ipv4_exact_fit_truncation_and_empty_datagrams() {
         .block_on_until(
             Instant::now() + Duration::from_secs(5),
             udp_exchange(
-                LinuxProvider::new(reactor.clone()),
+                UnixProvider::new(reactor.clone()),
                 "127.0.0.1:0".parse().unwrap(),
             ),
         )
@@ -79,7 +79,7 @@ fn udp_ipv6_exact_fit_truncation_and_empty_datagrams() {
         .block_on_until(
             Instant::now() + Duration::from_secs(5),
             udp_exchange(
-                LinuxProvider::new(reactor.clone()),
+                UnixProvider::new(reactor.clone()),
                 "[::1]:0".parse().unwrap(),
             ),
         )
@@ -89,7 +89,7 @@ fn udp_ipv6_exact_fit_truncation_and_empty_datagrams() {
 #[test]
 fn connected_udp_filters_unrelated_peers_and_reports_truncation() {
     let reactor = Reactor::new().unwrap();
-    let provider = LinuxProvider::new(reactor.clone());
+    let provider = UnixProvider::new(reactor.clone());
     reactor
         .block_on_until(Instant::now() + Duration::from_secs(5), async {
             let local = "127.0.0.1:0".parse().unwrap();

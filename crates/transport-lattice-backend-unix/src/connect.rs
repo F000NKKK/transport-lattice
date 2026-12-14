@@ -16,23 +16,26 @@ pub(crate) async fn connect(
         SocketAddr::V4(_) => libc::AF_INET,
         SocketAddr::V6(_) => libc::AF_INET6,
     };
-    // SAFETY: socket returns a new descriptor on success. Nonblocking and
-    // close-on-exec flags are set atomically at creation.
-    let fd = unsafe {
-        libc::socket(
-            domain,
-            libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
-            libc::IPPROTO_TCP,
-        )
-    };
+    #[cfg(target_os = "linux")]
+    let kind = libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
+    #[cfg(target_os = "macos")]
+    let kind = libc::SOCK_STREAM;
+    // SAFETY: socket returns a new descriptor on success.
+    let fd = unsafe { libc::socket(domain, kind, libc::IPPROTO_TCP) };
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: ownership of the new descriptor transfers to OwnedFd.
     let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    let socket = TcpStream::from(fd);
+    socket.set_nonblocking(true)?;
+    #[cfg(target_os = "macos")]
+    configure_darwin(&socket)?;
     let result = match remote {
         SocketAddr::V4(addr) => {
             let raw = libc::sockaddr_in {
+                #[cfg(target_os = "macos")]
+                sin_len: size_of::<libc::sockaddr_in>() as u8,
                 sin_family: libc::AF_INET as libc::sa_family_t,
                 sin_port: addr.port().to_be(),
                 sin_addr: libc::in_addr {
@@ -44,7 +47,7 @@ pub(crate) async fn connect(
             // remains owned throughout this nonblocking call.
             unsafe {
                 libc::connect(
-                    fd.as_raw_fd(),
+                    socket.as_raw_fd(),
                     (&raw const raw).cast(),
                     size_of::<libc::sockaddr_in>() as libc::socklen_t,
                 )
@@ -52,6 +55,8 @@ pub(crate) async fn connect(
         }
         SocketAddr::V6(addr) => {
             let raw = libc::sockaddr_in6 {
+                #[cfg(target_os = "macos")]
+                sin6_len: size_of::<libc::sockaddr_in6>() as u8,
                 sin6_family: libc::AF_INET6 as libc::sa_family_t,
                 sin6_port: addr.port().to_be(),
                 sin6_flowinfo: addr.flowinfo().to_be(),
@@ -63,7 +68,7 @@ pub(crate) async fn connect(
             // SAFETY: same ownership and initialization as IPv4.
             unsafe {
                 libc::connect(
-                    fd.as_raw_fd(),
+                    socket.as_raw_fd(),
                     (&raw const raw).cast(),
                     size_of::<libc::sockaddr_in6>() as libc::socklen_t,
                 )
@@ -79,7 +84,7 @@ pub(crate) async fn connect(
             _ => return Err(error),
         }
     };
-    let socket = reactor.register(TcpStream::from(fd))?;
+    let socket = reactor.register(socket)?;
     if pending {
         loop {
             socket.ready(Interest::Write).await?;
@@ -94,4 +99,25 @@ pub(crate) async fn connect(
         }
     }
     Ok(socket)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn configure_darwin(socket: &TcpStream) -> io::Result<()> {
+    let fd = socket.as_raw_fd();
+    let enabled: libc::c_int = 1;
+    // SAFETY: the live socket and initialized option value remain valid.
+    if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } == -1
+        || unsafe {
+            libc::setsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_NOSIGPIPE,
+                (&raw const enabled).cast(),
+                size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        } == -1
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }

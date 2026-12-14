@@ -1,20 +1,20 @@
 use std::{
     io::{self, Read, Write},
-    net::{SocketAddr, TcpListener, TcpStream},
+    net::{SocketAddr, TcpListener as StdTcpListener, TcpStream},
     sync::Arc,
 };
 
 use async_lattice::io::{AsyncRead, AsyncWrite};
 use async_lattice::native::Registered;
-use transport_lattice_platform::{TcpBind, TcpConnection, TcpConnector};
+use transport_lattice_platform::{TcpBind, TcpConnection as ConnectionContract, TcpConnector};
 
-use crate::LinuxProvider;
+use crate::UnixProvider;
 
 /// Connected native TCP socket.
-pub struct LinuxTcpConnection(Registered<TcpStream>);
+pub struct TcpConnection(Registered<TcpStream>);
 
 /// Native TCP listener.
-pub struct LinuxTcpListener(Registered<TcpListener>);
+pub struct TcpListener(Registered<StdTcpListener>);
 
 /// Read half of a reactor-registered TCP socket.
 pub struct TcpReadHalf(Arc<Registered<TcpStream>>);
@@ -22,7 +22,7 @@ pub struct TcpReadHalf(Arc<Registered<TcpStream>>);
 /// Write half of the same socket, independently usable.
 pub struct TcpWriteHalf(Arc<Registered<TcpStream>>);
 
-impl TcpConnection for LinuxTcpConnection {
+impl ConnectionContract for TcpConnection {
     type Reader = TcpReadHalf;
     type Writer = TcpWriteHalf;
 
@@ -69,38 +69,40 @@ impl AsyncWrite for TcpWriteHalf {
     }
 }
 
-impl TcpConnector for LinuxProvider {
-    type Connection = LinuxTcpConnection;
+impl TcpConnector for UnixProvider {
+    type Connection = TcpConnection;
 
     async fn connect(&self, remote: SocketAddr) -> io::Result<Self::Connection> {
         let socket = crate::connect::connect(&self.reactor, remote).await?;
         socket.get_ref().set_nodelay(true)?;
-        Ok(LinuxTcpConnection(socket))
+        Ok(TcpConnection(socket))
     }
 }
 
-impl TcpBind for LinuxProvider {
-    type Listener = LinuxTcpListener;
+impl TcpBind for UnixProvider {
+    type Listener = TcpListener;
 
     async fn bind(&self, local: SocketAddr) -> io::Result<Self::Listener> {
-        let listener = TcpListener::bind(local)?;
+        let listener = StdTcpListener::bind(local)?;
         listener.set_nonblocking(true)?;
         let listener = self.reactor.register(listener)?;
-        Ok(LinuxTcpListener(listener))
+        Ok(TcpListener(listener))
     }
 }
 
-impl transport_lattice_platform::TcpListener for LinuxTcpListener {
-    type Connection = LinuxTcpConnection;
+impl transport_lattice_platform::TcpListener for TcpListener {
+    type Connection = TcpConnection;
 
     fn local_addr(&self) -> io::Result<SocketAddr> {
         self.0.get_ref().local_addr()
     }
 
     async fn accept(&self) -> io::Result<Self::Connection> {
-        let (socket, _) = self.0.read_with(TcpListener::accept).await?;
+        let (socket, _) = self.0.read_with(StdTcpListener::accept).await?;
         socket.set_nonblocking(true)?;
+        #[cfg(target_os = "macos")]
+        crate::connect::configure_darwin(&socket)?;
         socket.set_nodelay(true)?;
-        Ok(LinuxTcpConnection(self.0.reactor().register(socket)?))
+        Ok(TcpConnection(self.0.reactor().register(socket)?))
     }
 }
