@@ -9,7 +9,7 @@ use transport_lattice_platform::{
     UdpSocket,
 };
 
-use super::{Reactor, NativeProvider};
+use super::{NativeProvider, Reactor};
 
 #[test]
 fn tcp_loopback_splits_without_copying_payload() {

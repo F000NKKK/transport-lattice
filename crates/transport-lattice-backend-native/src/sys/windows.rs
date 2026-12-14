@@ -178,7 +178,9 @@ pub(crate) fn recv_datagram(socket: &UdpSocket, buffer: &mut [u8]) -> io::Result
         // Winsock has copied the prefix and discarded the excess UDP bytes.
         (capacity, true)
     };
-    let peer = address.decode(address_len).or_else(|_| socket.peer_addr())?;
+    let peer = address
+        .decode(address_len)
+        .or_else(|_| socket.peer_addr())?;
     Ok(ReceivedDatagram {
         peer,
         len,

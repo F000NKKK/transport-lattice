@@ -3,7 +3,7 @@
 #![warn(missing_docs)]
 
 pub use transport_lattice_backend_native::{
-    ConnectedUdpSocket as LinuxConnectedUdpSocket, Reactor, TcpConnection as LinuxTcpConnection,
-    TcpListener as LinuxTcpListener, TcpReadHalf, TcpWriteHalf, UdpSocket as LinuxUdpSocket,
-    NativeProvider as LinuxProvider,
+    ConnectedUdpSocket as LinuxConnectedUdpSocket, NativeProvider as LinuxProvider, Reactor,
+    TcpConnection as LinuxTcpConnection, TcpListener as LinuxTcpListener, TcpReadHalf,
+    TcpWriteHalf, UdpSocket as LinuxUdpSocket,
 };
