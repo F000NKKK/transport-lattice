@@ -15,13 +15,16 @@ transport-lattice-platform.workspace = true
 
 [features]
 linux = ["dep:transport-lattice-backend-linux", "transport-lattice-platform/linux"]
-windows = ["transport-lattice-platform/windows"]
+windows = ["dep:transport-lattice-backend-windows", "transport-lattice-platform/windows"]
 macos = ["dep:transport-lattice-backend-darwin", "transport-lattice-platform/macos"]
 default = []
-native = ["linux", "macos"]
+native = ["linux", "windows", "macos"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 transport-lattice-backend-linux = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 transport-lattice-backend-darwin = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+transport-lattice-backend-windows = { workspace = true, optional = true }

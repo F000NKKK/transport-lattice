@@ -154,3 +154,11 @@ published crate versions remain available for users pinned to older releases.
 This policy supersedes the earlier compatibility-re-export plan. The
 net-lattice-ip notice identifies a crate scheduled for retirement, not a
 promise of a permanent shim.
+
+## Native socket provider boundary
+
+The Linux, Darwin and Windows providers share socket lifecycle and TCP/UDP
+operation code in the native support crate. The platform-specific syscall
+modules own address encoding, nonblocking connect and datagram truncation.
+Async Lattice owns readiness, deadlines, scheduling and wakeups. The
+transport backends do not introduce a runtime or detached I/O threads.

@@ -8,4 +8,4 @@ repository.workspace = true
 description = "Native macOS TCP and UDP provider for Transport Lattice."
 
 [target.'cfg(target_os = "macos")'.dependencies]
-transport-lattice-backend-unix.workspace = true
+transport-lattice-backend-native.workspace = true

@@ -2,8 +2,8 @@
 #![cfg(target_os = "linux")]
 #![warn(missing_docs)]
 
-pub use transport_lattice_backend_unix::{
+pub use transport_lattice_backend_native::{
     ConnectedUdpSocket as LinuxConnectedUdpSocket, Reactor, TcpConnection as LinuxTcpConnection,
     TcpListener as LinuxTcpListener, TcpReadHalf, TcpWriteHalf, UdpSocket as LinuxUdpSocket,
-    UnixProvider as LinuxProvider,
+    NativeProvider as LinuxProvider,
 };

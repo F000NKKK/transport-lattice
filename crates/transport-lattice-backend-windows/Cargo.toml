@@ -1,0 +1,11 @@
+[package]
+name = "transport-lattice-backend-windows"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Native Winsock TCP and UDP provider for Transport Lattice."
+
+[target.'cfg(target_os = "windows")'.dependencies]
+transport-lattice-backend-native.workspace = true

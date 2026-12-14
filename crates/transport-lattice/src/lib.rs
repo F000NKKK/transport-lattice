@@ -13,3 +13,7 @@ pub use transport_lattice_backend_linux::{LinuxProvider as NativeProvider, React
 /// Native macOS provider, enabled by `macos` or `native`.
 #[cfg(all(feature = "macos", target_os = "macos"))]
 pub use transport_lattice_backend_darwin::{DarwinProvider as NativeProvider, Reactor};
+
+/// Native Windows provider, enabled by `windows` or `native`.
+#[cfg(all(feature = "windows", target_os = "windows"))]
+pub use transport_lattice_backend_windows::{Reactor, WindowsProvider as NativeProvider};

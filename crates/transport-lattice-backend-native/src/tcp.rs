@@ -8,7 +8,7 @@ use async_lattice::io::{AsyncRead, AsyncWrite};
 use async_lattice::native::Registered;
 use transport_lattice_platform::{TcpBind, TcpConnection as ConnectionContract, TcpConnector};
 
-use crate::UnixProvider;
+use crate::NativeProvider;
 
 /// Connected native TCP socket.
 pub struct TcpConnection(Registered<TcpStream>);
@@ -69,17 +69,17 @@ impl AsyncWrite for TcpWriteHalf {
     }
 }
 
-impl TcpConnector for UnixProvider {
+impl TcpConnector for NativeProvider {
     type Connection = TcpConnection;
 
     async fn connect(&self, remote: SocketAddr) -> io::Result<Self::Connection> {
-        let socket = crate::connect::connect(&self.reactor, remote).await?;
+        let socket = crate::sys::connect(&self.reactor, remote).await?;
         socket.get_ref().set_nodelay(true)?;
         Ok(TcpConnection(socket))
     }
 }
 
-impl TcpBind for UnixProvider {
+impl TcpBind for NativeProvider {
     type Listener = TcpListener;
 
     async fn bind(&self, local: SocketAddr) -> io::Result<Self::Listener> {
@@ -101,7 +101,7 @@ impl transport_lattice_platform::TcpListener for TcpListener {
         let (socket, _) = self.0.read_with(StdTcpListener::accept).await?;
         socket.set_nonblocking(true)?;
         #[cfg(target_os = "macos")]
-        crate::connect::configure_darwin(&socket)?;
+        crate::sys::configure_darwin(&socket)?;
         socket.set_nodelay(true)?;
         Ok(TcpConnection(self.0.reactor().register(socket)?))
     }

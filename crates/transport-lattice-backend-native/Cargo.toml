@@ -1,0 +1,22 @@
+[package]
+name = "transport-lattice-backend-native"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Shared native TCP and UDP sockets for Transport Lattice."
+
+[dependencies]
+transport-lattice-platform.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+async-lattice = { workspace = true, features = ["linux"] }
+libc = "0.2.189"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+async-lattice = { workspace = true, features = ["macos"] }
+libc = "0.2.189"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+async-lattice = { workspace = true, features = ["windows"] }

@@ -2,8 +2,8 @@
 #![cfg(target_os = "macos")]
 #![warn(missing_docs)]
 
-pub use transport_lattice_backend_unix::{
+pub use transport_lattice_backend_native::{
     ConnectedUdpSocket as DarwinConnectedUdpSocket, Reactor, TcpConnection as DarwinTcpConnection,
     TcpListener as DarwinTcpListener, TcpReadHalf, TcpWriteHalf, UdpSocket as DarwinUdpSocket,
-    UnixProvider as DarwinProvider,
+    NativeProvider as DarwinProvider,
 };
