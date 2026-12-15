@@ -162,3 +162,27 @@ operation code in the native support crate. The platform-specific syscall
 modules own address encoding, nonblocking connect and datagram truncation.
 Async Lattice owns readiness, deadlines, scheduling and wakeups. The
 transport backends do not introduce a runtime or detached I/O threads.
+
+## Executable Transport workspace boundaries
+
+The nine-crate workspace is checked by [scripts/check_architecture.py](scripts/check_architecture.py).
+Model, TCP and UDP have no dependencies. Platform depends on Async Lattice
+contracts; the shared native backend uses Platform, the matching target
+Async features and Unix libc where required. OS entry points depend on the
+shared native backend only on their own targets. The facade uses the model,
+wire codecs and provider contracts, selecting native adapters explicitly.
+Its default feature set is empty. The checker validates required normal
+edges, rejects unreviewed development/build edges, and checks optionality,
+target predicates, internal package identity and feature requests.
+
+The independent architecture job uses the Rust 1.100 workspace MSRV.
+Run from the root with Python 3 and Cargo:
+
+```sh
+python3 scripts/check_architecture.py --self-test
+python3 scripts/check_architecture.py
+```
+
+This is a declaration check, not a proof of runtime neutrality in the
+resolved transitive graph, socket behavior or buffer ownership. Native
+loopback and cancellation tests remain required.
