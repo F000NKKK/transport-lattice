@@ -24,6 +24,9 @@ Typed transport protocols and runtime-independent socket contracts. The workspac
 contains TCP/UDP structural packet views, validated port ranges, and concrete-future
 provider traits. Native providers use OS TCP/UDP sockets and report UDP truncation;
 packet checksum helpers and userspace transport state machines are not implemented.
+`tcp::TcpSegment<B>` and `udp::UdpDatagram<B>` retain the caller's byte owner,
+borrow the existing structural views, and return the original owner on error.
+They require no specific allocator or runtime.
 
 ## Native platform backends
 

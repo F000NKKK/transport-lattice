@@ -77,9 +77,54 @@ impl<'a> UdpDatagramRef<'a> {
     }
 }
 
+/// A UDP datagram retaining its original storage owner.
+/// Structural validation never copies or flattens the payload.
+pub struct UdpDatagram<B>(B);
+
+impl<B: AsRef<[u8]>> UdpDatagram<B> {
+    /// Validates and moves the original owner, returning it on failure.
+    pub fn from_owner(owner: B) -> Result<Self, (DatagramError, B)> {
+        match UdpDatagramRef::parse(owner.as_ref()) {
+            Ok(_) => Ok(Self(owner)),
+            Err(error) => Err((error, owner)),
+        }
+    }
+
+    /// Borrows the current valid wire range.
+    pub fn view(&self) -> Result<UdpDatagramRef<'_>, DatagramError> {
+        UdpDatagramRef::parse(self.0.as_ref())
+    }
+
+    /// Returns the original storage owner without copying it.
+    pub fn into_owner(self) -> B {
+        self.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owner_retains_original_range_including_trailing_bytes() {
+        let mut bytes = vec![0; 12].into_boxed_slice();
+        bytes[5] = 10;
+        let address = bytes.as_ptr();
+        let datagram = UdpDatagram::from_owner(bytes).unwrap();
+        let view = datagram.view().unwrap();
+        assert_eq!(view.payload().as_ptr(), address.wrapping_add(8));
+        assert_eq!(view.bytes().len(), 10);
+        let owner = datagram.into_owner();
+        assert_eq!(owner.as_ptr(), address);
+        assert_eq!(owner.len(), 12);
+
+        let invalid = vec![0; 7].into_boxed_slice();
+        let address = invalid.as_ptr();
+        let Err((DatagramError::Truncated, returned)) = UdpDatagram::from_owner(invalid) else {
+            panic!("validation must return the original owner");
+        };
+        assert_eq!(returned.as_ptr(), address);
+    }
 
     #[test]
     fn validates_length_and_borrows_payload() {

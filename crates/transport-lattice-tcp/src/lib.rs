@@ -95,9 +95,53 @@ impl<'a> TcpSegmentRef<'a> {
     }
 }
 
+/// A TCP segment retaining its original storage owner.
+/// Structural validation never copies or flattens the payload.
+pub struct TcpSegment<B>(B);
+
+impl<B: AsRef<[u8]>> TcpSegment<B> {
+    /// Validates and moves the original owner, returning it on failure.
+    pub fn from_owner(owner: B) -> Result<Self, (SegmentError, B)> {
+        match TcpSegmentRef::parse(owner.as_ref()) {
+            Ok(_) => Ok(Self(owner)),
+            Err(error) => Err((error, owner)),
+        }
+    }
+
+    /// Borrows the current valid wire range.
+    pub fn view(&self) -> Result<TcpSegmentRef<'_>, SegmentError> {
+        TcpSegmentRef::parse(self.0.as_ref())
+    }
+
+    /// Returns the original storage owner without copying it.
+    pub fn into_owner(self) -> B {
+        self.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn original_owner_is_returned_on_success_and_failure() {
+        let mut bytes = vec![0; 24].into_boxed_slice();
+        bytes[12] = 0x50;
+        let address = bytes.as_ptr();
+        let segment = TcpSegment::from_owner(bytes).unwrap();
+        assert_eq!(
+            segment.view().unwrap().payload().as_ptr(),
+            address.wrapping_add(20)
+        );
+        assert_eq!(segment.into_owner().as_ptr(), address);
+
+        let invalid = vec![0; 19].into_boxed_slice();
+        let address = invalid.as_ptr();
+        let Err((SegmentError::Truncated, owner)) = TcpSegment::from_owner(invalid) else {
+            panic!("validation must return the original owner");
+        };
+        assert_eq!(owner.as_ptr(), address);
+    }
 
     #[test]
     fn checks_offset_before_accessing_payload() {
