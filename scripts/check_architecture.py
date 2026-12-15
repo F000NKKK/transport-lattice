@@ -15,6 +15,8 @@ UDP = FACADE + "-udp"
 PLATFORM = FACADE + "-platform"
 NATIVE = FACADE + "-backend-native"
 ASYNC = "async-lattice"
+ASYNC_REQUIREMENT = "=0.2.0"
+REGISTRY_SOURCE = "registry+https://github.com/rust-lang/crates.io-index"
 BACKENDS = {
     "linux": FACADE + "-backend-linux",
     "macos": FACADE + "-backend-darwin",
@@ -83,6 +85,12 @@ def violations(metadata):
                     actual = dep.get("path")
                     if actual is None or Path(actual).resolve() != expected.resolve():
                         errors.append(f"{name}: {other} must refer to its workspace member")
+            if other == ASYNC:
+                if (dep.get("source") != REGISTRY_SOURCE
+                        or dep.get("req") != ASYNC_REQUIREMENT
+                        or dep.get("path") is not None
+                        or dep.get("registry") is not None):
+                    errors.append(f"{name}: Async must use the canonical crates.io 0.2.0 release")
             expected = DEP_FEATURES.get((name, key), set())
             if set(dep["features"]) != expected:
                 errors.append(f"{name}: unexpected feature requests on {other}")
@@ -109,7 +117,10 @@ def fixture():
                 {"name": dep, "kind": None if kind == "normal" else kind, "optional": opt, "target": cfg,
                  "features": sorted(DEP_FEATURES.get((name, edge(dep, cfg, opt, kind)), set())),
                  "uses_default_features": (name, edge(dep, cfg, opt, kind)) not in NO_DEFAULTS,
-                 "path": str(ROOT / "crates" / dep) if dep in POLICY else None}
+                 "path": str(ROOT / "crates" / dep) if dep in POLICY else None,
+                 "source": REGISTRY_SOURCE if dep == ASYNC else None,
+                 "req": ASYNC_REQUIREMENT if dep == ASYNC else "*",
+                 "registry": None}
                 for dep, cfg, opt, kind in sorted(edges, key=repr)
             ],
             "features": {key: sorted(value)
@@ -201,6 +212,21 @@ class BoundaryTests(unittest.TestCase):
                    if d["name"] == ASYNC and d["target"] == target("linux"))
         dep["features"] = ["windows"]
         self.assertTrue(any("feature requests" in e for e in violations(self.data)))
+
+    def test_async_registry_release(self):
+        for field, value in (
+            ("source", "git+https://github.com/F000NKKK/async-lattice"),
+            ("source", "registry+https://example.invalid/index"),
+            ("req", "^0.1.0"),
+            ("req", "^0.2.0"),
+            ("path", "/tmp/async-lattice"),
+            ("registry", "https://example.invalid/index"),
+        ):
+            with self.subTest(field=field, value=value):
+                data = fixture()
+                platform = next(p for p in data["packages"] if p["name"] == PLATFORM)
+                next(d for d in platform["dependencies"] if d["name"] == ASYNC)[field] = value
+                self.assertTrue(any("canonical crates.io" in e for e in violations(data)))
 
     def test_native_selector(self):
         self.package(FACADE)["features"]["native"].remove("macos")

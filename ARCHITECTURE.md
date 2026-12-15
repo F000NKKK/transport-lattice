@@ -192,3 +192,11 @@ alternative to a borrowed slice. Native providers receive into that owner
 through Async Lattice and return its valid prefix with peer and truncation
 metadata. No allocator is selected by the provider; borrowed receives remain
 available for callers that already reuse a fixed buffer.
+
+### Published Async dependency
+
+The platform contracts and target-specific native socket providers use the same
+exact crates.io Async Lattice 0.2.0 release. Architecture checks reject Git,
+path and alternate-registry substitutes and incompatible version requirements.
+Pure model and codec crates remain independent of Async. Downstream workspaces
+must coordinate this pin before consuming the new Transport revision.
