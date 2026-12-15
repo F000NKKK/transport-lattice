@@ -4,7 +4,7 @@
 
 use std::{future::Future, io, net::SocketAddr};
 
-use async_lattice::io::{AsyncRead, AsyncWrite};
+use async_lattice::io::{AsyncRead, AsyncWrite, OwnedBuffer};
 
 /// An established byte stream with independently usable halves.
 ///
@@ -77,6 +77,20 @@ pub struct ReceivedDatagram {
     pub truncated: bool,
 }
 
+/// Original receive allocation narrowed to its payload, with datagram metadata.
+pub type OwnedDatagram<B> = (OwnedBuffer<B>, ReceivedDatagram);
+
+fn finish_owned_receive<B: AsRef<[u8]>>(
+    owner: B,
+    datagram: ReceivedDatagram,
+) -> io::Result<OwnedDatagram<B>> {
+    let mut buffer = OwnedBuffer::new(owner);
+    buffer
+        .retain(0..datagram.len)
+        .map_err(|_| io::ErrorKind::InvalidData)?;
+    Ok((buffer, datagram))
+}
+
 /// Bound UDP socket with one independently usable receive operation.
 ///
 /// Datagrams are atomic: a send succeeds for the whole datagram or returns
@@ -100,6 +114,28 @@ pub trait UdpSocket: Send + Sync {
         &'a self,
         buffer: &'a mut [u8],
     ) -> impl Future<Output = io::Result<ReceivedDatagram>> + Send + 'a;
+
+    /// Receives into a nonempty initialized owner, returning its received prefix.
+    ///
+    /// The mutable and immutable views must address the same bytes. The buffer
+    /// is moved, not copied; errors and cancellation drop it. Inspect the
+    /// returned metadata for truncation even when the prefix fills the buffer.
+    fn recv_from_owned<'a, B>(
+        &'a self,
+        mut owner: B,
+    ) -> impl Future<Output = io::Result<OwnedDatagram<B>>> + Send + 'a
+    where
+        B: AsRef<[u8]> + AsMut<[u8]> + Send + 'a,
+    {
+        async move {
+            let buffer = owner.as_mut();
+            if buffer.is_empty() {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            let datagram = self.recv_from(buffer).await?;
+            finish_owned_receive(owner, datagram)
+        }
+    }
 }
 
 /// Opens a UDP socket using the selected provider.
@@ -129,6 +165,28 @@ pub trait ConnectedUdpSocket: Send + Sync {
         &'a self,
         buffer: &'a mut [u8],
     ) -> impl Future<Output = io::Result<ReceivedDatagram>> + Send + 'a;
+
+    /// Receives from the connected peer into an initialized nonempty owner.
+    ///
+    /// The mutable and immutable views must address the same bytes. The buffer
+    /// is moved, not copied; errors and cancellation drop it. Inspect the
+    /// returned metadata for truncation even when the prefix fills the buffer.
+    fn recv_owned<'a, B>(
+        &'a self,
+        mut owner: B,
+    ) -> impl Future<Output = io::Result<OwnedDatagram<B>>> + Send + 'a
+    where
+        B: AsRef<[u8]> + AsMut<[u8]> + Send + 'a,
+    {
+        async move {
+            let buffer = owner.as_mut();
+            if buffer.is_empty() {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            let datagram = self.recv(buffer).await?;
+            finish_owned_receive(owner, datagram)
+        }
+    }
 }
 
 /// Creates a connected UDP socket without blocking an executor.
@@ -143,4 +201,80 @@ pub trait UdpConnect: Send + Sync {
         local: SocketAddr,
         remote: SocketAddr,
     ) -> impl Future<Output = io::Result<Self::Socket>> + Send + '_;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering},
+        task::{Context, Poll, Waker},
+    };
+
+    struct MockUdp {
+        len: usize,
+        peer: SocketAddr,
+        reads: AtomicUsize,
+    }
+
+    impl UdpSocket for MockUdp {
+        fn local_addr(&self) -> io::Result<SocketAddr> {
+            Ok(self.peer)
+        }
+
+        async fn send_to(&self, _: &[u8], _: SocketAddr) -> io::Result<()> {
+            Ok(())
+        }
+
+        async fn recv_from(&self, buffer: &mut [u8]) -> io::Result<ReceivedDatagram> {
+            self.reads.fetch_add(1, Ordering::Relaxed);
+            buffer[0] = 42;
+            Ok(ReceivedDatagram {
+                peer: self.peer,
+                len: self.len,
+                truncated: false,
+            })
+        }
+    }
+
+    fn ready<T>(future: impl Future<Output = T>) -> T {
+        let mut future = std::pin::pin!(future);
+        match future
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        {
+            Poll::Ready(value) => value,
+            Poll::Pending => panic!("mock unexpectedly suspended"),
+        }
+    }
+
+    #[test]
+    fn default_owned_udp_checks_metadata_and_rejects_empty_storage_before_reading() {
+        let peer = "127.0.0.1:42".parse().unwrap();
+        let mut socket = MockUdp {
+            len: 1,
+            peer,
+            reads: AtomicUsize::new(0),
+        };
+        let owner = vec![0; 3].into_boxed_slice();
+        let pointer = owner.as_ptr();
+        let (bytes, info) = ready(socket.recv_from_owned(owner)).unwrap();
+        assert_eq!(bytes.as_ref(), &[42]);
+        assert_eq!(bytes.as_ref().as_ptr(), pointer);
+        assert_eq!(info.peer, peer);
+        assert_eq!(
+            ready(socket.recv_from_owned(Vec::new()))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(socket.reads.load(Ordering::Relaxed), 1);
+
+        socket.len = 4;
+        assert_eq!(
+            ready(socket.recv_from_owned([0; 3])).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(socket.reads.load(Ordering::Relaxed), 2);
+    }
 }

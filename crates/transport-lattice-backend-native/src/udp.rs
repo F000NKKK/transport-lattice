@@ -5,7 +5,7 @@ use std::{
 
 use async_lattice::native::Registered;
 use transport_lattice_platform::{
-    ConnectedUdpSocket as ConnectedContract, ReceivedDatagram, UdpBind, UdpConnect,
+    ConnectedUdpSocket as ConnectedContract, OwnedDatagram, ReceivedDatagram, UdpBind, UdpConnect,
 };
 
 use crate::{NativeProvider, sys::recv_datagram};
@@ -45,6 +45,12 @@ impl transport_lattice_platform::UdpSocket for UdpSocket {
             .read_with(|socket| recv_datagram(socket, buffer))
             .await
     }
+    async fn recv_from_owned<'a, B>(&'a self, owner: B) -> io::Result<OwnedDatagram<B>>
+    where
+        B: AsRef<[u8]> + AsMut<[u8]> + Send + 'a,
+    {
+        recv_owned_registered(&self.0, owner).await
+    }
 }
 
 /// Connected native UDP socket. The kernel filters incoming peers.
@@ -83,4 +89,25 @@ impl ConnectedContract for ConnectedUdpSocket {
             .read_with(|socket| recv_datagram(socket, buffer))
             .await
     }
+    async fn recv_owned<'a, B>(&'a self, owner: B) -> io::Result<OwnedDatagram<B>>
+    where
+        B: AsRef<[u8]> + AsMut<[u8]> + Send + 'a,
+    {
+        recv_owned_registered(&self.0, owner).await
+    }
+}
+
+async fn recv_owned_registered<B>(
+    source: &Registered<StdUdpSocket>,
+    owner: B,
+) -> io::Result<OwnedDatagram<B>>
+where
+    B: AsRef<[u8]> + AsMut<[u8]> + Send,
+{
+    source
+        .read_owned(owner, |socket, buffer| {
+            let datagram = recv_datagram(socket, buffer)?;
+            Ok((datagram.len, datagram))
+        })
+        .await
 }

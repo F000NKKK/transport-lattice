@@ -103,6 +103,54 @@ async fn udp_exchange(provider: NativeProvider, local: SocketAddr) {
     }
 }
 
+async fn owned_udp_exchange(provider: NativeProvider, local: SocketAddr) {
+    let receiver = UdpBind::bind(&provider, local).await.unwrap();
+    let sender = UdpBind::bind(&provider, local).await.unwrap();
+    let address = receiver.local_addr().unwrap();
+    let peer = sender.local_addr().unwrap();
+    for (payload, expected_len, truncated) in [
+        (&b"abc"[..], 3, false),
+        (&b"abcd"[..], 3, true),
+        (&b""[..], 0, false),
+    ] {
+        sender.send_to(payload, address).await.unwrap();
+        let storage = vec![0xAA; 3].into_boxed_slice();
+        let pointer = storage.as_ptr();
+        let (bytes, received) = receiver.recv_from_owned(storage).await.unwrap();
+        assert_eq!(received.peer, peer);
+        assert_eq!(received.len, expected_len);
+        assert_eq!(received.truncated, truncated);
+        assert_eq!(bytes.as_ref(), &payload[..expected_len]);
+        assert_eq!(bytes.as_ref().as_ptr(), pointer);
+    }
+
+    let connected = UdpConnect::connect(&provider, local, peer).await.unwrap();
+    sender
+        .send_to(b"abcd", connected.local_addr().unwrap())
+        .await
+        .unwrap();
+    let storage = vec![0xAA; 3].into_boxed_slice();
+    let pointer = storage.as_ptr();
+    let (bytes, received) = connected.recv_owned(storage).await.unwrap();
+    assert_eq!(received.peer, peer);
+    assert_eq!(received.len, 3);
+    assert!(received.truncated);
+    assert_eq!(bytes.as_ref(), b"abc");
+    assert_eq!(bytes.as_ref().as_ptr(), pointer);
+}
+
+#[test]
+fn owned_udp_preserves_the_allocation_and_datagram_metadata() {
+    let reactor = Reactor::new().unwrap();
+    let provider = NativeProvider::new(reactor.clone());
+    reactor
+        .block_on_until(Instant::now() + Duration::from_secs(5), async {
+            owned_udp_exchange(provider.clone(), "127.0.0.1:0".parse().unwrap()).await;
+            owned_udp_exchange(provider, "[::1]:0".parse().unwrap()).await;
+        })
+        .unwrap();
+}
+
 #[test]
 fn udp_ipv4_exact_fit_truncation_and_empty_datagrams() {
     let reactor = Reactor::new().unwrap();

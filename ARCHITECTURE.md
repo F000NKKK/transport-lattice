@@ -186,3 +186,9 @@ python3 scripts/check_architecture.py
 This is a declaration check, not a proof of runtime neutrality in the
 resolved transitive graph, socket behavior or buffer ownership. Native
 loopback and cancellation tests remain required.
+
+The UDP socket contracts accept a caller-owned initialized buffer as an
+alternative to a borrowed slice. Native providers receive into that owner
+through Async Lattice and return its valid prefix with peer and truncation
+metadata. No allocator is selected by the provider; borrowed receives remain
+available for callers that already reuse a fixed buffer.
