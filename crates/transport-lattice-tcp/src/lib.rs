@@ -133,7 +133,8 @@ mod tests {
             segment.view().unwrap().payload().as_ptr(),
             address.wrapping_add(20)
         );
-        assert_eq!(segment.into_owner().as_ptr(), address);
+        let owner = segment.into_owner();
+        assert_eq!(owner.as_ptr(), address);
 
         let invalid = vec![0; 19].into_boxed_slice();
         let address = invalid.as_ptr();
