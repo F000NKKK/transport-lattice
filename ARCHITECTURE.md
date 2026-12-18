@@ -196,7 +196,10 @@ available for callers that already reuse a fixed buffer.
 ### Published Async dependency
 
 The platform contracts and target-specific native socket providers use the same
-exact crates.io Async Lattice 0.2.0 release. Architecture checks reject Git,
+exact crates.io Async Lattice 0.5.0 release. Architecture checks reject Git,
 path and alternate-registry substitutes and incompatible version requirements.
+CI also verifies that all resolved Async and Materia packages use registry
+0.5.0 with one identity per package. `OwnedDatagram` uses the canonical
+Materia `Buffer` re-exported by Async, with no conversion or payload copy.
 Pure model and codec crates remain independent of Async. Downstream workspaces
 must coordinate this pin before consuming the new Transport revision.

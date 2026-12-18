@@ -27,11 +27,8 @@ jobs:
         with:
           components: rustfmt, clippy
       - run: cargo fmt --all --check
-      - name: Check resolved Async identity
-        shell: bash
-        run: |
-          cargo metadata --format-version 1 --all-features > "${RUNNER_TEMP}/transport-metadata.json"
-          python -c 'import json,sys; p=[p for p in json.load(open(sys.argv[1]))["packages"] if p["name"] == "async-lattice"]; assert len(p)==1 and p[0]["version"]=="0.2.0" and p[0]["source"]=="registry+https://github.com/rust-lang/crates.io-index", p' "${RUNNER_TEMP}/transport-metadata.json"
+      - name: Check resolved Async and Materia identities
+        run: python scripts/check_architecture.py --resolved
       - run: cargo test --workspace --all-features
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - run: cargo doc --workspace --no-deps

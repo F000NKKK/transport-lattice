@@ -4,7 +4,7 @@
 
 use std::{future::Future, io, net::SocketAddr};
 
-use async_lattice::io::{AsyncRead, AsyncWrite, OwnedBuffer};
+use async_lattice::io::{AsyncRead, AsyncWrite, Buffer};
 
 /// An established byte stream with independently usable halves.
 ///
@@ -78,13 +78,13 @@ pub struct ReceivedDatagram {
 }
 
 /// Original receive allocation narrowed to its payload, with datagram metadata.
-pub type OwnedDatagram<B> = (OwnedBuffer<B>, ReceivedDatagram);
+pub type OwnedDatagram<B> = (Buffer<B>, ReceivedDatagram);
 
 fn finish_owned_receive<B: AsRef<[u8]>>(
     owner: B,
     datagram: ReceivedDatagram,
 ) -> io::Result<OwnedDatagram<B>> {
-    let mut buffer = OwnedBuffer::new(owner);
+    let mut buffer = Buffer::new(owner);
     buffer
         .retain(0..datagram.len)
         .map_err(|_| io::ErrorKind::InvalidData)?;

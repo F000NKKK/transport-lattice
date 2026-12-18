@@ -33,7 +33,7 @@ They require no specific allocator or runtime.
 The `linux`, `windows` and `macos` features select native socket providers.
 They share TCP/UDP operation contracts and use the matching Async Lattice
 reactor. No Tokio or async-io runtime is required. Transport uses the published Async
-Lattice 0.2.0 release from crates.io, pinned to a single runtime type identity. Native socket support
+Lattice 0.5.0 release from crates.io, pinned to a single runtime type identity. Native socket support
 must pass the real loopback tests on each OS before release.
 
 For a multithreaded application, obtain a worker through Async Lattice's
