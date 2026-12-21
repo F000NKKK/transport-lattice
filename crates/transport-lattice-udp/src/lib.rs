@@ -126,6 +126,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn verifies_ip_checksums_and_rejects_corruption() {
+        let source = Ipv4Address::new(192, 0, 2, 1);
+        let destination = Ipv4Address::new(198, 51, 100, 2);
+        let source6 = Ipv6Address::new([1; 8]);
+        let destination6 = Ipv6Address::new([2; 8]);
+        let mut bytes = [0; 9];
+        bytes[5] = 9;
+        bytes[8] = 42;
+        assert!(
+            UdpDatagramRef::parse(&bytes)
+                .unwrap()
+                .verify_ipv4(source, destination)
+        );
+        assert!(
+            !UdpDatagramRef::parse(&bytes)
+                .unwrap()
+                .verify_ipv6(source6, destination6)
+        );
+        let value = checksum(&bytes, ipv4_seed(source, destination, 17, 9));
+        bytes[6..8].copy_from_slice(&value.to_be_bytes());
+        let view = UdpDatagramRef::parse(&bytes).unwrap();
+        assert!(view.verify_ipv4(source, destination));
+        assert!(!view.verify_ipv4(source, source));
+        bytes[8] ^= 1;
+        assert!(
+            !UdpDatagramRef::parse(&bytes)
+                .unwrap()
+                .verify_ipv4(source, destination)
+        );
+        bytes[8] ^= 1;
+        bytes[6..8].fill(0);
+        let value = checksum(&bytes, ipv6_seed(source6, destination6, 17, 9));
+        bytes[6..8].copy_from_slice(&value.to_be_bytes());
+        let view = UdpDatagramRef::parse(&bytes).unwrap();
+        assert!(view.verify_ipv6(source6, destination6));
+        assert!(!view.verify_ipv6(source6, source6));
+        bytes[8] ^= 1;
+        assert!(
+            !UdpDatagramRef::parse(&bytes)
+                .unwrap()
+                .verify_ipv6(source6, destination6)
+        );
+    }
+
+    #[test]
     fn owner_retains_original_range_including_trailing_bytes() {
         let mut bytes = vec![0; 12].into_boxed_slice();
         bytes[5] = 10;

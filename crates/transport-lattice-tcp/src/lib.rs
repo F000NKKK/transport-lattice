@@ -143,6 +143,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn verifies_ip_checksums_and_rejects_corruption() {
+        let source = Ipv4Address::new(192, 0, 2, 1);
+        let destination = Ipv4Address::new(198, 51, 100, 2);
+        let source6 = Ipv6Address::new([1; 8]);
+        let destination6 = Ipv6Address::new([2; 8]);
+        let mut bytes = [0; 21];
+        bytes[12] = 0x50;
+        bytes[20] = 42;
+        let value = checksum(&bytes, ipv4_seed(source, destination, 6, 21));
+        bytes[16..18].copy_from_slice(&value.to_be_bytes());
+        let view = TcpSegmentRef::parse(&bytes).unwrap();
+        assert!(view.verify_ipv4(source, destination));
+        assert!(!view.verify_ipv4(source, source));
+        bytes[20] ^= 1;
+        assert!(
+            !TcpSegmentRef::parse(&bytes)
+                .unwrap()
+                .verify_ipv4(source, destination)
+        );
+        bytes[20] ^= 1;
+        bytes[16..18].fill(0);
+        let value = checksum(&bytes, ipv6_seed(source6, destination6, 6, 21));
+        bytes[16..18].copy_from_slice(&value.to_be_bytes());
+        let view = TcpSegmentRef::parse(&bytes).unwrap();
+        assert!(view.verify_ipv6(source6, destination6));
+        assert!(!view.verify_ipv6(source6, source6));
+        bytes[20] ^= 1;
+        assert!(
+            !TcpSegmentRef::parse(&bytes)
+                .unwrap()
+                .verify_ipv6(source6, destination6)
+        );
+    }
+
+    #[test]
     fn original_owner_is_returned_on_success_and_failure() {
         let mut bytes = vec![0; 24].into_boxed_slice();
         bytes[12] = 0x50;
