@@ -48,7 +48,7 @@ def check_workspace():
     version = versions.pop()
     for i, name in enumerate(PACKAGES):
         for dep in packages[name]["dependencies"]:
-            if dep["name"] in packages:
+            if dep["name"] in packages and dep["kind"] != "dev":
                 if dep["name"] not in PACKAGES[:i] or dep["req"] not in (version, f"^{version}", f"={version}"):
                     raise ValueError(f"{name} has unexpected release dependency: {dep['name']} {dep['req']}")
     return version
@@ -239,7 +239,15 @@ def publish_package(name, version, expected):
         if result.stderr:
             print(result.stderr, end="", file=sys.stderr, flush=True)
         if result.returncode == 0:
-            return
+            for poll in range(6):
+                known = published_from(name, version)
+                if known == expected:
+                    return
+                if known is not None:
+                    raise ValueError(f"{name}: published revision differs from {expected}")
+                if poll < 5:
+                    time.sleep(min(5 * 2 ** poll, 60))
+            raise RuntimeError(f"Cannot verify {name}; rerun the same release command")
         delay = retry_delay(result.stderr, attempt)
         if delay is None or delay > 3600 or attempt == 8:
             raise RuntimeError(f"Cargo could not publish {name}; rerun the same command after resolving the error")
