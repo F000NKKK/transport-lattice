@@ -59,7 +59,8 @@ impl<'a> UdpDatagramRef<'a> {
         let Ok(length) = u16::try_from(self.bytes.len()) else {
             return false;
         };
-        self.checksum() == 0 || checksum(self.bytes, ipv4_seed(source, destination, 17, length)) == 0
+        self.checksum() == 0
+            || checksum(self.bytes, ipv4_seed(source, destination, 17, length)) == 0
     }
 
     /// Verifies the checksum using effective IPv6 upper-layer addresses.
