@@ -249,6 +249,66 @@ mod tests {
     }
 
     #[test]
+    fn cancelled_owned_receive_drops_owner_once() {
+        struct Owner<'a> {
+            bytes: [u8; 8],
+            drops: &'a AtomicUsize,
+        }
+
+        impl AsRef<[u8]> for Owner<'_> {
+            fn as_ref(&self) -> &[u8] {
+                &self.bytes
+            }
+        }
+
+        impl AsMut<[u8]> for Owner<'_> {
+            fn as_mut(&mut self) -> &mut [u8] {
+                &mut self.bytes
+            }
+        }
+
+        impl Drop for Owner<'_> {
+            fn drop(&mut self) {
+                self.drops.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        struct PendingUdp;
+
+        impl UdpSocket for PendingUdp {
+            fn local_addr(&self) -> io::Result<SocketAddr> {
+                Ok("127.0.0.1:42".parse().unwrap())
+            }
+
+            async fn send_to(&self, _: &[u8], _: SocketAddr) -> io::Result<()> {
+                Ok(())
+            }
+
+            async fn recv_from(&self, _: &mut [u8]) -> io::Result<ReceivedDatagram> {
+                std::future::pending().await
+            }
+        }
+
+        let drops = AtomicUsize::new(0);
+        let socket = PendingUdp;
+        {
+            let owner = Owner {
+                bytes: [0; 8],
+                drops: &drops,
+            };
+            let mut future = std::pin::pin!(socket.recv_from_owned(owner));
+            assert!(
+                future
+                    .as_mut()
+                    .poll(&mut Context::from_waker(Waker::noop()))
+                    .is_pending()
+            );
+            assert_eq!(drops.load(Ordering::Relaxed), 0);
+        }
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
     fn owned_receive_preserves_empty_and_truncated_datagram_metadata() {
         let peer = "127.0.0.1:42".parse().unwrap();
         for (len, truncated) in [(0, false), (3, false), (3, true)] {
