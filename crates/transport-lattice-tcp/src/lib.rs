@@ -3,7 +3,9 @@
 #![warn(missing_docs)]
 
 use ip_lattice_model::{Ipv4Address, Ipv6Address};
-use transport_lattice_model::checksum::{checksum, ipv4_seed, ipv6_seed};
+use transport_lattice_model::checksum::{
+    checksum, checksum_segments_with_zeroed_field, ipv4_seed, ipv6_seed,
+};
 
 /// Fixed TCP header length.
 pub const MIN_HEADER_LEN: usize = 20;
@@ -114,6 +116,40 @@ impl<'a> TcpSegmentRef<'a> {
     }
 }
 
+/// Computes the IPv4 checksum over an already structurally validated segment.
+/// The slices must cover exactly the wire length, including the header.
+/// Returns None for an invalid length; does not modify or copy the slices.
+pub fn checksum_ipv4_segments<'a>(
+    source: Ipv4Address,
+    destination: Ipv4Address,
+    length: usize,
+    segments: impl IntoIterator<Item = &'a [u8]>,
+) -> Option<u16> {
+    if length < MIN_HEADER_LEN {
+        return None;
+    }
+    let wire_length = u16::try_from(length).ok()?;
+    let seed = ipv4_seed(source, destination, 6, wire_length);
+    checksum_segments_with_zeroed_field(seed, length, 16, segments)
+}
+
+/// Computes the IPv6 checksum over an already structurally validated segment.
+/// The slices must cover exactly the wire length, including the header.
+/// Returns None for an invalid length; does not modify or copy the slices.
+pub fn checksum_ipv6_segments<'a>(
+    source: Ipv6Address,
+    destination: Ipv6Address,
+    length: usize,
+    segments: impl IntoIterator<Item = &'a [u8]>,
+) -> Option<u16> {
+    if length < MIN_HEADER_LEN {
+        return None;
+    }
+    let wire_length = u32::try_from(length).ok()?;
+    let seed = ipv6_seed(source, destination, 6, wire_length);
+    checksum_segments_with_zeroed_field(seed, length, 16, segments)
+}
+
 /// Recomputes the IPv4 checksum in place. Returns false on invalid structure or length.
 pub fn update_checksum_ipv4(
     bytes: &mut [u8],
@@ -181,6 +217,32 @@ impl<B: AsRef<[u8]>> TcpSegment<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scatter_checksum_matches_in_place_update() {
+        let source = Ipv4Address::new(192, 0, 2, 1);
+        let destination = Ipv4Address::new(198, 51, 100, 2);
+        let source6 = Ipv6Address::new([1; 8]);
+        let destination6 = Ipv6Address::new([2; 8]);
+        let mut bytes = [42; 23];
+        bytes[12] = 0x50;
+        let mut expected = bytes;
+        assert!(update_checksum_ipv4(&mut expected, source, destination));
+        let expected4 = u16::from_be_bytes([expected[16], expected[17]]);
+        assert!(update_checksum_ipv6(&mut expected, source6, destination6));
+        let expected6 = u16::from_be_bytes([expected[16], expected[17]]);
+        for split in 0..=bytes.len() {
+            let segments = [&bytes[..split], &[], &bytes[split..]];
+            assert_eq!(
+                checksum_ipv4_segments(source, destination, bytes.len(), segments),
+                Some(expected4)
+            );
+            assert_eq!(
+                checksum_ipv6_segments(source6, destination6, bytes.len(), segments),
+                Some(expected6)
+            );
+        }
+    }
 
     #[test]
     fn checksum_updates_preserve_payload_and_reject_invalid_buffers() {
