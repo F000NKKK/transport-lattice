@@ -50,9 +50,72 @@ pub fn checksum_segments<'a>(
     (remaining == 0).then(|| state.finish())
 }
 
+/// Computes a segmented checksum while treating a two-byte wire field as zero.
+/// The field may straddle segment boundaries. No input bytes are modified.
+/// Returns None for an invalid field offset or mismatched total wire length.
+pub fn checksum_segments_with_zeroed_field<'a>(
+    seed: u64,
+    length: usize,
+    offset: usize,
+    segments: impl IntoIterator<Item = &'a [u8]>,
+) -> Option<u16> {
+    let end = offset.checked_add(2)?;
+    if end > length {
+        return None;
+    }
+    let mut position = 0usize;
+    let mut state = Checksum::new(seed);
+    for segment in segments {
+        let next = position.checked_add(segment.len())?;
+        if next > length {
+            return None;
+        }
+        if position < end && next > offset {
+            let start = offset.saturating_sub(position);
+            let stop = (end - position).min(segment.len());
+            state.update(&segment[..start]);
+            state.update(&[0; 2][..stop - start]);
+            state.update(&segment[stop..]);
+        } else {
+            state.update(segment);
+        }
+        position = next;
+    }
+    (position == length).then(|| state.finish())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zeroed_field_matches_contiguous_at_every_boundary() {
+        let bytes = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+        for offset in 0..bytes.len() - 1 {
+            let mut expected = bytes;
+            expected[offset..offset + 2].fill(0);
+            for split in 0..=bytes.len() {
+                let segments = [&bytes[..split], &[], &bytes[split..]];
+                assert_eq!(
+                    checksum_segments_with_zeroed_field(17, bytes.len(), offset, segments),
+                    Some(checksum(&expected, 17))
+                );
+            }
+        }
+        assert_eq!(
+            checksum_segments_with_zeroed_field(0, bytes.len(), usize::MAX, [&bytes[..]]),
+            None
+        );
+        assert_eq!(
+            checksum_segments_with_zeroed_field(0, bytes.len() + 1, 0, [&bytes[..]]),
+            None
+        );
+        assert_eq!(
+            checksum_segments_with_zeroed_field(0, bytes.len() - 1, 0, [&bytes[..]]),
+            None
+        );
+    }
+
 
     #[test]
     fn segmented_checksum_matches_contiguous_at_every_boundary() {
