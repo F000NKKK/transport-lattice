@@ -237,6 +237,51 @@ mod tests {
         }
     }
 
+    impl ConnectedUdpSocket for MockUdp {
+        fn local_addr(&self) -> io::Result<SocketAddr> {
+            Ok(self.peer)
+        }
+
+        fn peer_addr(&self) -> io::Result<SocketAddr> {
+            Ok(self.peer)
+        }
+
+        async fn send(&self, _: &[u8]) -> io::Result<()> {
+            Ok(())
+        }
+
+        async fn recv(&self, buffer: &mut [u8]) -> io::Result<ReceivedDatagram> {
+            self.recv_from(buffer).await
+        }
+    }
+
+    #[test]
+    fn connected_owned_receive_preserves_owner_and_checks_length() {
+        let peer = "127.0.0.1:42".parse().unwrap();
+        let mut socket = MockUdp {
+            len: 1,
+            peer,
+            reads: AtomicUsize::new(0),
+        };
+        let owner = vec![0; 8].into_boxed_slice();
+        let pointer = owner.as_ptr();
+        let (buffer, info) = ready(socket.recv_owned(owner)).unwrap();
+        assert_eq!(buffer.as_ref(), &[42]);
+        assert_eq!(buffer.as_ref().as_ptr(), pointer);
+        assert_eq!(info.peer, peer);
+        assert_eq!(
+            ready(socket.recv_owned(Vec::new())).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(socket.reads.load(Ordering::Relaxed), 1);
+        socket.len = 9;
+        assert_eq!(
+            ready(socket.recv_owned([0; 8])).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(socket.reads.load(Ordering::Relaxed), 2);
+    }
+
     fn ready<T>(future: impl Future<Output = T>) -> T {
         let mut future = std::pin::pin!(future);
         match future
