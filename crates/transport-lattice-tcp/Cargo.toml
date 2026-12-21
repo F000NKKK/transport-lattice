@@ -8,3 +8,5 @@ repository.workspace = true
 description = "TCP segment wire views."
 
 [dependencies]
+ip-lattice-model.workspace = true
+transport-lattice-model.workspace = true

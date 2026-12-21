@@ -2,6 +2,9 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+use ip_lattice_model::{Ipv4Address, Ipv6Address};
+use transport_lattice_model::checksum::{checksum, ipv4_seed, ipv6_seed};
+
 /// Fixed UDP header length.
 pub const HEADER_LEN: usize = 8;
 
@@ -49,6 +52,23 @@ impl<'a> UdpDatagramRef<'a> {
         }
         let bytes = bytes.get(..length).ok_or(DatagramError::Truncated)?;
         Ok(Self { bytes })
+    }
+
+    /// Verifies the checksum using the IPv4 pseudo-header. A zero wire checksum is permitted.
+    pub fn verify_ipv4(&self, source: Ipv4Address, destination: Ipv4Address) -> bool {
+        let Ok(length) = u16::try_from(self.bytes.len()) else {
+            return false;
+        };
+        self.checksum() == 0 || checksum(self.bytes, ipv4_seed(source, destination, 17, length)) == 0
+    }
+
+    /// Verifies the checksum using effective IPv6 upper-layer addresses.
+    pub fn verify_ipv6(&self, source: Ipv6Address, destination: Ipv6Address) -> bool {
+        let Ok(length) = u32::try_from(self.bytes.len()) else {
+            return false;
+        };
+        self.checksum() != 0
+            && checksum(self.bytes, ipv6_seed(source, destination, 17, length)) == 0
     }
 
     /// Source port.

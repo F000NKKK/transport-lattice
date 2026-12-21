@@ -35,8 +35,8 @@ def edge(name, cfg=None, optional=False, kind="normal"):
 
 POLICY = {
     MODEL: {edge("ip-lattice-model")},
-    TCP: set(),
-    UDP: set(),
+    TCP: {edge(MODEL), edge("ip-lattice-model")},
+    UDP: {edge(MODEL), edge("ip-lattice-model")},
     PLATFORM: {edge(ASYNC)},
     NATIVE: {edge(PLATFORM), *(edge(ASYNC, target(os)) for os in BACKENDS),
              *(edge("libc", target(os)) for os in ("linux", "macos"))},
@@ -224,7 +224,7 @@ class BoundaryTests(unittest.TestCase):
         for codec in (TCP, UDP):
             with self.subTest(codec=codec):
                 self.package(codec)["dependencies"].append({
-                    "name": MODEL, "kind": None, "optional": False, "target": None,
+                    "name": UDP if codec == TCP else TCP, "kind": None, "optional": False, "target": None,
                 })
                 self.assertTrue(any("forbidden" in e for e in violations(self.data)))
 
