@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 import unittest
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 ORDER = tuple("transport-lattice" + suffix for suffix in (
@@ -79,7 +80,13 @@ def main():
     run("cargo", "doc", "--workspace", "--no-deps")
     for name in ORDER:
         run("cargo", "package", "--list", "-p", name)
-    print("Preflight passed; package verification and publication remain separate.")
+    with tempfile.TemporaryDirectory(prefix="transport-release-") as directory:
+        run("cargo", "package", "--workspace", "--target-dir", directory)
+        for name in ORDER:
+            archive = Path(directory) / "package" / f"{name}-0.1.0.crate"
+            if not archive.is_file():
+                raise ValueError(f"Missing package archive: {archive.name}")
+    print("Preflight and Cargo package verification passed; nothing published.")
 
 
 if __name__ == "__main__":
