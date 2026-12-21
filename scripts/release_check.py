@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 ORDER = tuple("transport-lattice" + suffix for suffix in (
@@ -31,6 +32,38 @@ def check_order(metadata):
                     raise ValueError(f"{name}: dependency {dep['name']} must precede it")
 
 
+class ReleaseOrderTests(unittest.TestCase):
+    def fixture(self):
+        return {
+            "workspace_members": list(ORDER),
+            "packages": [
+                {"id": name, "name": name, "version": "0.1.0", "dependencies": []}
+                for name in ORDER
+            ],
+        }
+
+    def test_inventory(self):
+        data = self.fixture()
+        check_order(data)
+        data["packages"].pop()
+        with self.assertRaises(ValueError):
+            check_order(data)
+
+    def test_version(self):
+        data = self.fixture()
+        data["packages"][0]["version"] = "0.2.0"
+        with self.assertRaises(ValueError):
+            check_order(data)
+
+    def test_dependency_order(self):
+        data = self.fixture()
+        data["packages"][0]["dependencies"].append(
+            {"name": ORDER[-1], "kind": None}
+        )
+        with self.assertRaises(ValueError):
+            check_order(data)
+
+
 def main():
     metadata = json.loads(subprocess.check_output(
         ["cargo", "metadata", "--no-deps", "--format-version", "1"], cwd=ROOT,
@@ -50,4 +83,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--self-test"]:
+        unittest.main(argv=[sys.argv[0]])
+    elif not sys.argv[1:]:
+        main()
+    else:
+        sys.exit("Usage: release_check.py [--self-test]")

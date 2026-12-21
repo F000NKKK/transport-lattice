@@ -16,6 +16,7 @@ jobs:
           toolchain: "1.100"
       - name: Check declared crate architecture
         run: |
+          python3 scripts/release_check.py --self-test
           python3 scripts/check_architecture.py --self-test
           python3 scripts/check_architecture.py
 
