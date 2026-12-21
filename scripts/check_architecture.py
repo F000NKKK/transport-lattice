@@ -92,6 +92,10 @@ def violations(metadata):
                         or dep.get("path") is not None
                         or dep.get("registry") is not None):
                     errors.append(f"{name}: Async must use the canonical crates.io {FOUNDATION_VERSION} release")
+            if other == "ip-lattice-model":
+                if (dep.get("source") != REGISTRY_SOURCE or dep.get("req") != "=0.1.0"
+                        or dep.get("path") is not None or dep.get("registry") is not None):
+                    errors.append(f"{name}: IP Model must use canonical crates.io 0.1.0")
             expected = DEP_FEATURES.get((name, key), set())
             if set(dep["features"]) != expected:
                 errors.append(f"{name}: unexpected feature requests on {other}")
@@ -115,13 +119,17 @@ def resolved_violations(metadata):
     by_name = {}
     for package in metadata["packages"]:
         name = package["name"]
-        if not (name == ASYNC or name.startswith(ASYNC + "-")
-                or name == "mem-materia" or name.startswith("mem-materia-")):
+        if name == "ip-lattice" or name.startswith("ip-lattice-"):
+            version = "0.1.0"
+        elif (name == ASYNC or name.startswith(ASYNC + "-")
+              or name == "mem-materia" or name.startswith("mem-materia-")):
+            version = FOUNDATION_VERSION
+        else:
             continue
         by_name.setdefault(name, []).append(package)
-        if package["version"] != FOUNDATION_VERSION or package["source"] != REGISTRY_SOURCE:
-            errors.append(f"{name}: expected registry {FOUNDATION_VERSION}, got {package['id']}")
-    for name in sorted({ASYNC, ASYNC + "-core", "mem-materia-core"} - by_name.keys()):
+        if package["version"] != version or package["source"] != REGISTRY_SOURCE:
+            errors.append(f"{name}: expected registry {version}, got {package['id']}")
+    for name in sorted({ASYNC, ASYNC + "-core", "mem-materia-core", "ip-lattice-model"} - by_name.keys()):
         errors.append(f"{name}: missing resolved foundation")
     for name, packages in sorted(by_name.items()):
         if len(packages) != 1:
@@ -134,7 +142,8 @@ def resolved_fixture():
         {"name": name, "version": FOUNDATION_VERSION, "source": REGISTRY_SOURCE,
          "id": name + "@" + FOUNDATION_VERSION}
         for name in (ASYNC, ASYNC + "-core", "mem-materia-core")
-    ]}
+    ] + [{"name": "ip-lattice-model", "version": "0.1.0", "source": REGISTRY_SOURCE,
+          "id": "ip-lattice-model@0.1.0"}]}
 
 
 def fixture():
@@ -147,8 +156,8 @@ def fixture():
                  "features": sorted(DEP_FEATURES.get((name, edge(dep, cfg, opt, kind)), set())),
                  "uses_default_features": (name, edge(dep, cfg, opt, kind)) not in NO_DEFAULTS,
                  "path": str(ROOT / "crates" / dep) if dep in POLICY else None,
-                 "source": REGISTRY_SOURCE if dep == ASYNC else None,
-                 "req": ASYNC_REQUIREMENT if dep == ASYNC else "*",
+                 "source": REGISTRY_SOURCE if dep in (ASYNC, "ip-lattice-model") else None,
+                 "req": ASYNC_REQUIREMENT if dep == ASYNC else "=0.1.0" if dep == "ip-lattice-model" else "*",
                  "registry": None}
                 for dep, cfg, opt, kind in sorted(edges, key=repr)
             ],
@@ -272,6 +281,16 @@ class BoundaryTests(unittest.TestCase):
         self.assertTrue(any("multiple resolved identities" in e for e in resolved_violations(data)))
         data["packages"].pop(2)
         self.assertTrue(any("missing resolved foundation" in e for e in resolved_violations(data)))
+
+    def test_ip_registry_identity(self):
+        data = resolved_fixture()
+        ip = next(p for p in data["packages"] if p["name"] == "ip-lattice-model")
+        data["packages"].append(dict(ip, source="git+https://github.com/F000NKKK/ip-lattice"))
+        errors = resolved_violations(data)
+        self.assertTrue(any("expected registry 0.1.0" in e for e in errors))
+        self.assertTrue(any("multiple resolved identities" in e for e in errors))
+        self.dependency(MODEL, "ip-lattice-model")["req"] = "^0.1.0"
+        self.assertTrue(any("IP Model must use canonical" in e for e in violations(self.data)))
 
     def test_native_selector(self):
         self.package(FACADE)["features"]["native"].remove("macos")
