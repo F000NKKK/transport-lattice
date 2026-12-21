@@ -33,9 +33,53 @@ pub fn ipv6_seed(
 
 pub use ip_lattice_model::checksum::{Checksum, checksum};
 
+/// Computes a checksum over disjoint transport segments with an exact expected
+/// wire length. Returns None if the supplied segments do not match that length.
+/// The caller supplies the pseudo-header seed for the same length.
+pub fn checksum_segments<'a>(
+    seed: u64,
+    length: usize,
+    segments: impl IntoIterator<Item = &'a [u8]>,
+) -> Option<u16> {
+    let mut remaining = length;
+    let mut state = Checksum::new(seed);
+    for segment in segments {
+        remaining = remaining.checked_sub(segment.len())?;
+        state.update(segment);
+    }
+    (remaining == 0).then(|| state.finish())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn segmented_checksum_matches_contiguous_at_every_boundary() {
+        let bytes = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+        let seed = ipv4_seed(
+            Ipv4Address::new(192, 0, 2, 1),
+            Ipv4Address::new(198, 51, 100, 2),
+            17,
+            9,
+        );
+        for first in 0..=bytes.len() {
+            for second in first..=bytes.len() {
+                let segments = [
+                    &bytes[..first],
+                    &[],
+                    &bytes[first..second],
+                    &bytes[second..],
+                ];
+                assert_eq!(
+                    checksum_segments(seed, bytes.len(), segments),
+                    Some(checksum(&bytes, seed))
+                );
+                assert_eq!(checksum_segments(seed, bytes.len() - 1, segments), None);
+                assert_eq!(checksum_segments(seed, bytes.len() + 1, segments), None);
+            }
+        }
+    }
     use ip_lattice_model::checksum::fold;
 
     #[test]
