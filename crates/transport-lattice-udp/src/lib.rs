@@ -97,6 +97,48 @@ impl<'a> UdpDatagramRef<'a> {
     }
 }
 
+/// Recomputes the IPv4 checksum in place. Returns false on invalid structure or length.
+pub fn update_checksum_ipv4(
+    bytes: &mut [u8],
+    source: Ipv4Address,
+    destination: Ipv4Address,
+) -> bool {
+    let Ok(view) = UdpDatagramRef::parse(bytes) else {
+        return false;
+    };
+    let Ok(length) = u16::try_from(view.bytes.len()) else {
+        return false;
+    };
+    let bytes = &mut bytes[..usize::from(length)];
+    bytes[6..8].fill(0);
+    let value = checksum(bytes, ipv4_seed(source, destination, 17, length));
+    let value = if value == 0 { u16::MAX } else { value };
+    bytes[6..8].copy_from_slice(&value.to_be_bytes());
+    true
+}
+
+/// Recomputes the IPv6 checksum in place using effective upper-layer addresses.
+/// Returns false on invalid structure or length.
+pub fn update_checksum_ipv6(
+    bytes: &mut [u8],
+    source: Ipv6Address,
+    destination: Ipv6Address,
+) -> bool {
+    let Ok(view) = UdpDatagramRef::parse(bytes) else {
+        return false;
+    };
+    let size = view.bytes.len();
+    let Ok(length) = u32::try_from(size) else {
+        return false;
+    };
+    let bytes = &mut bytes[..size];
+    bytes[6..8].fill(0);
+    let value = checksum(bytes, ipv6_seed(source, destination, 17, length));
+    let value = if value == 0 { u16::MAX } else { value };
+    bytes[6..8].copy_from_slice(&value.to_be_bytes());
+    true
+}
+
 /// A UDP datagram retaining its original storage owner.
 /// Structural validation never copies or flattens the payload.
 pub struct UdpDatagram<B>(B);
@@ -124,6 +166,36 @@ impl<B: AsRef<[u8]>> UdpDatagram<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checksum_updates_preserve_payload_and_reject_invalid_buffers() {
+        let source = Ipv4Address::new(192, 0, 2, 1);
+        let destination = Ipv4Address::new(198, 51, 100, 2);
+        let source6 = Ipv6Address::new([1; 8]);
+        let destination6 = Ipv6Address::new([2; 8]);
+        let mut bytes = [0; 12];
+        bytes[5] = 9;
+        bytes[8..].fill(42);
+        let original = bytes;
+        assert!(update_checksum_ipv4(&mut bytes, source, destination));
+        assert!(
+            UdpDatagramRef::parse(&bytes)
+                .unwrap()
+                .verify_ipv4(source, destination)
+        );
+        assert!(update_checksum_ipv6(&mut bytes, source6, destination6));
+        assert!(
+            UdpDatagramRef::parse(&bytes)
+                .unwrap()
+                .verify_ipv6(source6, destination6)
+        );
+        assert_eq!(&bytes[..6], &original[..6]);
+        assert_eq!(&bytes[8..], &original[8..]);
+        let mut invalid = [42; 3];
+        assert!(!update_checksum_ipv4(&mut invalid, source, destination));
+        assert!(!update_checksum_ipv6(&mut invalid, source6, destination6));
+        assert_eq!(invalid, [42; 3]);
+    }
 
     #[test]
     fn verifies_ip_checksums_and_rejects_corruption() {

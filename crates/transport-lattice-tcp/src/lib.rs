@@ -114,6 +114,46 @@ impl<'a> TcpSegmentRef<'a> {
     }
 }
 
+/// Recomputes the IPv4 checksum in place. Returns false on invalid structure or length.
+pub fn update_checksum_ipv4(
+    bytes: &mut [u8],
+    source: Ipv4Address,
+    destination: Ipv4Address,
+) -> bool {
+    let Ok(view) = TcpSegmentRef::parse(bytes) else {
+        return false;
+    };
+    let Ok(length) = u16::try_from(view.bytes.len()) else {
+        return false;
+    };
+    let bytes = &mut bytes[..usize::from(length)];
+    bytes[16..18].fill(0);
+    let value = checksum(bytes, ipv4_seed(source, destination, 6, length));
+    bytes[16..18].copy_from_slice(&value.to_be_bytes());
+    true
+}
+
+/// Recomputes the IPv6 checksum in place using effective upper-layer addresses.
+/// Returns false on invalid structure or length.
+pub fn update_checksum_ipv6(
+    bytes: &mut [u8],
+    source: Ipv6Address,
+    destination: Ipv6Address,
+) -> bool {
+    let Ok(view) = TcpSegmentRef::parse(bytes) else {
+        return false;
+    };
+    let size = view.bytes.len();
+    let Ok(length) = u32::try_from(size) else {
+        return false;
+    };
+    let bytes = &mut bytes[..size];
+    bytes[16..18].fill(0);
+    let value = checksum(bytes, ipv6_seed(source, destination, 6, length));
+    bytes[16..18].copy_from_slice(&value.to_be_bytes());
+    true
+}
+
 /// A TCP segment retaining its original storage owner.
 /// Structural validation never copies or flattens the payload.
 pub struct TcpSegment<B>(B);
@@ -141,6 +181,36 @@ impl<B: AsRef<[u8]>> TcpSegment<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checksum_updates_preserve_payload_and_reject_invalid_buffers() {
+        let source = Ipv4Address::new(192, 0, 2, 1);
+        let destination = Ipv4Address::new(198, 51, 100, 2);
+        let source6 = Ipv6Address::new([1; 8]);
+        let destination6 = Ipv6Address::new([2; 8]);
+        let mut bytes = [0; 23];
+        bytes[12] = 0x50;
+        bytes[20..].fill(42);
+        let original = bytes;
+        assert!(update_checksum_ipv4(&mut bytes, source, destination));
+        assert!(
+            TcpSegmentRef::parse(&bytes)
+                .unwrap()
+                .verify_ipv4(source, destination)
+        );
+        assert!(update_checksum_ipv6(&mut bytes, source6, destination6));
+        assert!(
+            TcpSegmentRef::parse(&bytes)
+                .unwrap()
+                .verify_ipv6(source6, destination6)
+        );
+        assert_eq!(&bytes[..16], &original[..16]);
+        assert_eq!(&bytes[18..], &original[18..]);
+        let mut invalid = [42; 3];
+        assert!(!update_checksum_ipv4(&mut invalid, source, destination));
+        assert!(!update_checksum_ipv6(&mut invalid, source6, destination6));
+        assert_eq!(invalid, [42; 3]);
+    }
 
     #[test]
     fn verifies_ip_checksums_and_rejects_corruption() {
