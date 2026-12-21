@@ -8,3 +8,4 @@ repository.workspace = true
 description = "Shared transport endpoint and port models."
 
 [dependencies]
+ip-lattice-model.workspace = true

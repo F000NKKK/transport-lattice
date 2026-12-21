@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod checksum;
+
 pub use std::net::{SocketAddr, SocketAddrV4, SocketAddrV6};
 
 /// Validated inclusive port range. Empty/reversed ranges are unrepresentable.

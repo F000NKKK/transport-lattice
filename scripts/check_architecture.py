@@ -34,7 +34,7 @@ def edge(name, cfg=None, optional=False, kind="normal"):
 
 
 POLICY = {
-    MODEL: set(),
+    MODEL: {edge("ip-lattice-model")},
     TCP: set(),
     UDP: set(),
     PLATFORM: {edge(ASYNC)},
