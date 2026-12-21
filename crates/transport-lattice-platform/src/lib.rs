@@ -249,6 +249,24 @@ mod tests {
     }
 
     #[test]
+    fn owned_receive_preserves_empty_and_truncated_datagram_metadata() {
+        let peer = "127.0.0.1:42".parse().unwrap();
+        for (len, truncated) in [(0, false), (3, false), (3, true)] {
+            let owner = vec![42; 3].into_boxed_slice();
+            let pointer = owner.as_ptr();
+            let info = ReceivedDatagram {
+                peer,
+                len,
+                truncated,
+            };
+            let (buffer, returned) = finish_owned_receive(owner, info).unwrap();
+            assert_eq!(returned, info);
+            assert_eq!(buffer.as_ref(), &[42; 3][..len]);
+            assert_eq!(buffer.as_ref().as_ptr(), pointer);
+        }
+    }
+
+    #[test]
     fn default_owned_udp_checks_metadata_and_rejects_empty_storage_before_reading() {
         let peer = "127.0.0.1:42".parse().unwrap();
         let mut socket = MockUdp {
