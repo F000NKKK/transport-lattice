@@ -3,23 +3,13 @@
 use ip_lattice_model::{Ipv4Address, Ipv6Address, checksum::sum_words};
 
 /// IPv4 pseudo-header sum for a transport payload of at most 65535 bytes.
-pub fn ipv4_seed(
-    source: Ipv4Address,
-    destination: Ipv4Address,
-    protocol: u8,
-    length: u16,
-) -> u64 {
+pub fn ipv4_seed(source: Ipv4Address, destination: Ipv4Address, protocol: u8, length: u16) -> u64 {
     let sum = sum_words(&source.octets(), 0);
     sum_words(&destination.octets(), sum) + u64::from(protocol) + u64::from(length)
 }
 
 /// IPv6 pseudo-header sum using the effective upper-layer addresses.
-pub fn ipv6_seed(
-    source: Ipv6Address,
-    destination: Ipv6Address,
-    protocol: u8,
-    length: u32,
-) -> u64 {
+pub fn ipv6_seed(source: Ipv6Address, destination: Ipv6Address, protocol: u8, length: u32) -> u64 {
     source
         .segments()
         .into_iter()
@@ -115,7 +105,6 @@ mod tests {
             None
         );
     }
-
 
     #[test]
     fn segmented_checksum_matches_contiguous_at_every_boundary() {
