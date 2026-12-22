@@ -423,6 +423,74 @@ pub mod receiver {
 pub mod reorder {
     use super::{scoreboard::Scoreboard, SackBlock, Sequence};
 
+    /// Receive accounting with out-of-order ranges and external payload storage.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct ReceiveQueue<const N: usize> {
+        queue: Reorder<N>,
+        capacity: u32,
+        buffered: u32,
+    }
+
+    impl<const N: usize> ReceiveQueue<N> {
+        /// Creates a queue with a fixed capacity shorter than half the sequence space.
+        pub const fn new(next: Sequence, capacity: u32) -> Option<Self> {
+            if capacity >= 0x8000_0000 {
+                return None;
+            }
+            Some(Self {
+                queue: Reorder::new(next),
+                capacity,
+                buffered: 0,
+            })
+        }
+
+        /// Cumulative ACK for committed data.
+        pub const fn next(&self) -> Sequence {
+            self.queue.base
+        }
+
+        /// Advertisable sequence span, including already stored out-of-order bytes.
+        pub const fn window(&self) -> u32 {
+            self.capacity - self.buffered
+        }
+
+        /// Contiguous bytes waiting for application consumption.
+        pub const fn buffered(&self) -> u32 {
+            self.buffered
+        }
+
+        /// Remaining physically unused storage.
+        pub fn free(&self) -> u32 {
+            self.window() - self.queue.blocks().map(|b| b.left.distance_to(b.right)).sum::<u32>()
+        }
+
+        /// Returns committed out-of-order blocks for SACK selection.
+        pub fn blocks(&self) -> impl ExactSizeIterator<Item = SackBlock> + '_ {
+            self.queue.blocks()
+        }
+
+        /// Commits a range already stored by the caller, preserving existing bytes.
+        /// Returns newly contiguous bytes. Invalid ranges leave state unchanged.
+        pub fn commit(&mut self, block: SackBlock) -> Option<u32> {
+            let window = self.window();
+            if !self.queue.record(block, window) {
+                return None;
+            }
+            let length = self.queue.drain(window);
+            self.buffered += length;
+            Some(length)
+        }
+
+        /// Releases contiguous bytes consumed by the application.
+        pub fn release(&mut self, length: u32) -> bool {
+            if length > self.buffered {
+                return false;
+            }
+            self.buffered -= length;
+            true
+        }
+    }
+
     /// Tracks committed receive ranges within a bounded sequence window.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct Reorder<const N: usize> {
@@ -470,6 +538,28 @@ pub mod reorder {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn queue_accounts_for_overlap_and_gap_closure() {
+            let mut queue = ReceiveQueue::<2>::new(Sequence(100), 12).unwrap();
+            let block = |left, right| SackBlock {
+                left: Sequence(left),
+                right: Sequence(right),
+            };
+            assert_eq!(queue.commit(block(104, 108)), Some(0));
+            assert_eq!(queue.free(), 8);
+            assert_eq!(queue.commit(block(106, 110)), Some(0));
+            assert_eq!(queue.free(), 6);
+            assert_eq!(queue.commit(block(100, 104)), Some(10));
+            assert_eq!(queue.next(), Sequence(110));
+            assert_eq!(queue.buffered(), 10);
+            assert_eq!(queue.window(), 2);
+            assert_eq!(queue.free(), 2);
+            assert!(!queue.release(11));
+            assert!(queue.release(6));
+            assert_eq!(queue.window(), 8);
+            assert_eq!(queue.free(), 8);
+        }
 
         #[test]
         fn gap_closure_across_wrap() {
