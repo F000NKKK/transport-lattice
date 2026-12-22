@@ -475,7 +475,7 @@ impl<'a> OptionWriter<'a> {
         };
         target[0] = 5;
         target[1] = length as u8;
-        for (block, bytes) in blocks.iter().zip(target[2..].chunks_exact_mut(8)) {
+        for (block, bytes) in blocks.iter().zip(target[2..].as_chunks_mut::<8>().0.iter_mut()) {
             bytes[..4].copy_from_slice(&block.left.0.to_be_bytes());
             bytes[4..].copy_from_slice(&block.right.0.to_be_bytes());
         }
@@ -756,6 +756,58 @@ impl HeaderFields {
     }
 }
 
+/// Mutable TCP segment with a validated, invariant header length.
+pub struct TcpSegmentMut<'a> {
+    bytes: &'a mut [u8],
+    header_len: usize,
+}
+
+impl<'a> TcpSegmentMut<'a> {
+    /// Validates the segment before permitting mutation.
+    pub fn parse(bytes: &'a mut [u8]) -> Result<Self, SegmentError> {
+        let header_len = TcpSegmentRef::parse(bytes)?.header_len;
+        Ok(Self { bytes, header_len })
+    }
+
+    /// Borrows the current segment without repeating structural validation.
+    pub fn view(&self) -> TcpSegmentRef<'_> {
+        TcpSegmentRef {
+            bytes: self.bytes,
+            header_len: self.header_len,
+        }
+    }
+
+    /// Replaces fixed header fields while preserving options and payload.
+    /// Clears the checksum; recompute it before transmission.
+    pub fn set_header(&mut self, fields: HeaderFields) {
+        fields
+            .encode(&mut self.bytes[..self.header_len])
+            .expect("validated header length");
+    }
+
+    /// Borrows the option area and clears the previous checksum.
+    pub fn options_mut(&mut self) -> &mut [u8] {
+        self.bytes[16..18].fill(0);
+        &mut self.bytes[MIN_HEADER_LEN..self.header_len]
+    }
+
+    /// Borrows the payload and clears the previous checksum.
+    pub fn payload_mut(&mut self) -> &mut [u8] {
+        self.bytes[16..18].fill(0);
+        &mut self.bytes[self.header_len..]
+    }
+
+    /// Recomputes the IPv4 checksum, rejecting an unrepresentable wire length.
+    pub fn update_ipv4(&mut self, source: Ipv4Address, destination: Ipv4Address) -> bool {
+        update_checksum_ipv4(self.bytes, source, destination)
+    }
+
+    /// Recomputes the IPv6 checksum, rejecting an unrepresentable wire length.
+    pub fn update_ipv6(&mut self, source: Ipv6Address, destination: Ipv6Address) -> bool {
+        update_checksum_ipv6(self.bytes, source, destination)
+    }
+}
+
 /// A TCP segment retaining its original storage owner.
 /// Structural validation never copies or flattens the payload.
 pub struct TcpSegment<B>(B);
@@ -783,6 +835,34 @@ impl<B: AsRef<[u8]>> TcpSegment<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mutable_segment_preserves_owner_and_header_boundary() {
+        let mut bytes = [0; 27];
+        bytes[12] = 0x60;
+        let address = bytes.as_ptr();
+        let source = Ipv4Address::new(192, 0, 2, 1);
+        let destination = Ipv4Address::new(198, 51, 100, 2);
+        let mut segment = TcpSegmentMut::parse(&mut bytes).unwrap();
+        segment.options_mut().copy_from_slice(&[1, 1, 0, 0]);
+        segment.payload_mut().copy_from_slice(&[1, 2, 3]);
+        segment.set_header(HeaderFields {
+            source_port: 1234,
+            destination_port: 443,
+            sequence: Sequence(42),
+            acknowledgment: Sequence(17),
+            flags: 0x10,
+            window: 4096,
+            urgent_pointer: 0,
+        });
+        assert_eq!(segment.view().options(), &[1, 1, 0, 0]);
+        assert_eq!(segment.view().payload(), &[1, 2, 3]);
+        assert_eq!(segment.view().payload().as_ptr(), address.wrapping_add(24));
+        assert!(segment.update_ipv4(source, destination));
+        assert!(segment.view().verify_ipv4(source, destination));
+        segment.payload_mut()[0] = 4;
+        assert_eq!(segment.view().checksum(), 0);
+    }
 
     #[test]
     fn option_writer_roundtrip_and_capacity() {
