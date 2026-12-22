@@ -1402,6 +1402,103 @@ pub mod sender {
     }
 }
 
+/// Established connection data path, independent of packet storage and I/O.
+pub mod connection {
+    use super::{reorder::ReceiveQueue, sender::Sender, SackBlock, Sequence};
+
+    /// Coordinates established TCP send and receive sequence spaces.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Connection<const TX: usize, const RX: usize> {
+        sender: Sender<TX>,
+        receiver: ReceiveQueue<RX>,
+    }
+
+    impl<const TX: usize, const RX: usize> Connection<TX, RX> {
+        /// Creates a data path using sequence numbers after the handshake.
+        pub fn established(
+            send: Sequence,
+            receive: Sequence,
+            peer_window: u16,
+            receive_capacity: u32,
+            mss: u16,
+        ) -> Option<Self> {
+            Some(Self {
+                sender: Sender::new(send, peer_window, mss)?,
+                receiver: ReceiveQueue::new(receive, receive_capacity)?,
+            })
+        }
+
+        /// Accesses sender accounting and transmission scheduling.
+        pub fn sender(&mut self) -> &mut Sender<TX> {
+            &mut self.sender
+        }
+
+        /// Current cumulative receive acknowledgment.
+        pub const fn acknowledgment(&self) -> Sequence {
+            self.receiver.next()
+        }
+
+        /// Current receive window in unscaled bytes.
+        pub const fn receive_window(&self) -> u32 {
+            self.receiver.window()
+        }
+
+        /// Returns committed out-of-order receive blocks.
+        pub fn sacks(&self) -> impl ExactSizeIterator<Item = SackBlock> + '_ {
+            self.receiver.blocks()
+        }
+
+        /// Stores novel payload ranges using the caller's storage provider.
+        /// Failed writes leave receive metadata unchanged; the provider must
+        /// tolerate retrying any writes made before the failure.
+        pub fn receive(
+            &mut self,
+            start: Sequence,
+            payload: &[u8],
+            mut store: impl FnMut(Sequence, &[u8]) -> bool,
+        ) -> Option<u32> {
+            let mut success = true;
+            let block = self.receiver.plan(start, payload, |seq, bytes| {
+                if success {
+                    success = store(seq, bytes);
+                }
+            })?;
+            if !success {
+                return None;
+            }
+            self.receiver.commit(block)
+        }
+
+        /// Releases contiguous bytes consumed by the application.
+        pub fn release(&mut self, length: u32) -> bool {
+            self.receiver.release(length)
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn failed_storage_does_not_acknowledge_data() {
+            let mut connection =
+                Connection::<2, 2>::established(Sequence(10), Sequence(100), 4096, 8, 1000)
+                    .unwrap();
+            let original = connection;
+            assert_eq!(connection.receive(Sequence(100), &[1, 2], |_, _| false), None);
+            assert_eq!(connection, original);
+            assert_eq!(connection.receive(Sequence(104), &[5, 6], |_, _| true), Some(0));
+            assert_eq!(connection.acknowledgment(), Sequence(100));
+            assert_eq!(connection.sacks().len(), 1);
+            assert_eq!(connection.receive(Sequence(100), &[1, 2, 3, 4], |_, _| true), Some(6));
+            assert_eq!(connection.acknowledgment(), Sequence(106));
+            assert_eq!(connection.receive_window(), 2);
+            assert!(connection.release(6));
+            assert_eq!(connection.receive_window(), 8);
+        }
+    }
+}
+
 /// Fixed TCP header length.
 pub const MIN_HEADER_LEN: usize = 20;
 
