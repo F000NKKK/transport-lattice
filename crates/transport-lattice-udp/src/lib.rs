@@ -178,6 +178,28 @@ pub fn update_checksum_ipv6(
     true
 }
 
+/// Encodes a UDP header for a caller-owned payload without copying that payload.
+/// Returns false without modifying the header if the payload requires a jumbogram.
+/// The checksum is initially zero; compute it before sending over IPv6.
+pub fn encode_header(
+    header: &mut [u8; HEADER_LEN],
+    source_port: u16,
+    destination_port: u16,
+    payload_len: usize,
+) -> bool {
+    let Some(length) = payload_len.checked_add(HEADER_LEN) else {
+        return false;
+    };
+    let Ok(length) = u16::try_from(length) else {
+        return false;
+    };
+    header[..2].copy_from_slice(&source_port.to_be_bytes());
+    header[2..4].copy_from_slice(&destination_port.to_be_bytes());
+    header[4..6].copy_from_slice(&length.to_be_bytes());
+    header[6..8].fill(0);
+    true
+}
+
 /// A UDP datagram retaining its original storage owner.
 /// Structural validation never copies or flattens the payload.
 pub struct UdpDatagram<B>(B);
@@ -205,6 +227,18 @@ impl<B: AsRef<[u8]>> UdpDatagram<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn header_encoding_checks_length_before_writing() {
+        let mut header = [42; HEADER_LEN];
+        assert!(!encode_header(&mut header, 1, 2, usize::MAX));
+        assert!(!encode_header(&mut header, 1, 2, 65_528));
+        assert_eq!(header, [42; HEADER_LEN]);
+        assert!(encode_header(&mut header, 1, 53, 65_527));
+        assert_eq!(header, [0, 1, 0, 53, 255, 255, 0, 0]);
+        assert!(encode_header(&mut header, 1, 53, 0));
+        assert_eq!(header, [0, 1, 0, 53, 0, 8, 0, 0]);
+    }
 
     #[test]
     fn scatter_checksum_matches_in_place_update() {
