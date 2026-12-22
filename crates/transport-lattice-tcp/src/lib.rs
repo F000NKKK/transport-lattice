@@ -512,6 +512,105 @@ pub enum OptionError {
     Length,
 }
 
+/// Options advertised in a SYN or SYN-ACK.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct SynOptions {
+    /// Advertised receive MSS.
+    pub mss: Option<u16>,
+    /// Receive window scale, capped at fourteen.
+    pub window_scale: Option<u8>,
+    /// Permission for the peer to send SACK blocks.
+    pub sack_permitted: bool,
+    /// Timestamp value and echo.
+    pub timestamp: Option<(u32, u32)>,
+}
+
+impl SynOptions {
+    /// Parses SYN options, retaining the first occurrence of each known option.
+    /// The caller must ensure that the segment has SYN set.
+    pub fn parse(bytes: &[u8]) -> Result<Self, OptionError> {
+        let mut result = Self::default();
+        for option in (TcpOptions { remaining: bytes }) {
+            match option?.decode()? {
+                DecodedOption::MaximumSegmentSize(value) if value != 0 => {
+                    result.mss.get_or_insert(value);
+                }
+                DecodedOption::WindowScale(value) => {
+                    result.window_scale.get_or_insert(value.min(14));
+                }
+                DecodedOption::SackPermitted => result.sack_permitted = true,
+                DecodedOption::Timestamp(value, echo) => {
+                    result.timestamp.get_or_insert((value, echo));
+                }
+                _ => {}
+            }
+        }
+        Ok(result)
+    }
+
+    /// Negotiates directional capabilities from local and peer SYN advertisements.
+    /// The fallback MSS is supplied by the IP family or path policy.
+    pub fn negotiate(self, peer: Self, fallback_mss: u16) -> NegotiatedOptions {
+        let (send_scale, receive_scale) = match (self.window_scale, peer.window_scale) {
+            (Some(local), Some(remote)) => (remote.min(14), local.min(14)),
+            _ => (0, 0),
+        };
+        NegotiatedOptions {
+            send_mss: peer.mss.filter(|value| *value != 0).unwrap_or(fallback_mss),
+            send_scale,
+            receive_scale,
+            send_sack: peer.sack_permitted,
+            receive_sack: self.sack_permitted,
+            timestamps: self.timestamp.is_some() && peer.timestamp.is_some(),
+        }
+    }
+}
+
+/// Directional capabilities after exchanging SYN advertisements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NegotiatedOptions {
+    /// Peer-advertised MSS, before applying path MTU limits.
+    pub send_mss: u16,
+    /// Scale applied to subsequent peer window advertisements.
+    pub send_scale: u8,
+    /// Scale used for subsequent local window advertisements.
+    pub receive_scale: u8,
+    /// Whether this endpoint may send SACK blocks.
+    pub send_sack: bool,
+    /// Whether this endpoint advertised permission to receive SACK blocks.
+    pub receive_sack: bool,
+    /// Whether both endpoints advertised timestamps.
+    pub timestamps: bool,
+}
+
+#[cfg(test)]
+mod negotiation_tests {
+    use super::*;
+
+    #[test]
+    fn directional_negotiation_and_scale_clamping() {
+        let local = SynOptions::parse(&[3, 3, 7, 4, 2]).unwrap();
+        let peer = SynOptions::parse(&[2, 4, 5, 180, 3, 3, 255]).unwrap();
+        let negotiated = local.negotiate(peer, 536);
+        assert_eq!(negotiated.send_mss, 1460);
+        assert_eq!(negotiated.send_scale, 14);
+        assert_eq!(negotiated.receive_scale, 7);
+        assert!(!negotiated.send_sack);
+        assert!(negotiated.receive_sack);
+        assert!(!negotiated.timestamps);
+        let fallback = local.negotiate(SynOptions::default(), 1220);
+        assert_eq!(fallback.send_mss, 1220);
+        assert_eq!((fallback.send_scale, fallback.receive_scale), (0, 0));
+    }
+
+    #[test]
+    fn malformed_and_duplicate_options() {
+        assert_eq!(SynOptions::parse(&[2, 4, 1]), Err(OptionError::Truncated));
+        let options = SynOptions::parse(&[3, 3, 2, 3, 3, 9, 0, 255]).unwrap();
+        assert_eq!(options.window_scale, Some(2));
+    }
+}
+
 /// Allocation-free iterator over the TCP option area.
 pub struct TcpOptions<'a> {
     remaining: &'a [u8],
