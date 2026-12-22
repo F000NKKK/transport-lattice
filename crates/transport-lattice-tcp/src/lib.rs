@@ -1543,6 +1543,99 @@ pub mod connection {
     }
 }
 
+/// Delayed acknowledgment scheduling using caller-supplied monotonic time.
+pub mod delayed_ack {
+    /// Tracks pending acknowledgments without owning packets or accessing clocks.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct DelayedAck {
+        delay_ms: u16,
+        deadline: Option<u64>,
+        immediate: bool,
+    }
+
+    impl DelayedAck {
+        /// Creates a policy with a delay strictly below 500 milliseconds.
+        pub const fn new(delay_ms: u16) -> Option<Self> {
+            if delay_ms >= 500 {
+                return None;
+            }
+            Some(Self {
+                delay_ms,
+                deadline: None,
+                immediate: false,
+            })
+        }
+
+        /// Records a newly accepted in-order data segment.
+        /// A second segment before acknowledgment requests an immediate ACK.
+        pub fn in_order(&mut self, now: u64) {
+            if self.deadline.is_some() || self.delay_ms == 0 {
+                self.force();
+            } else {
+                self.deadline = Some(now.saturating_add(u64::from(self.delay_ms)));
+            }
+        }
+
+        /// Requests immediate acknowledgment, for example after gap closure.
+        pub fn force(&mut self) {
+            self.immediate = true;
+        }
+
+        /// Returns whether an acknowledgment should be transmitted now.
+        pub fn due(&self, now: u64) -> bool {
+            self.immediate || self.deadline.is_some_and(|deadline| now >= deadline)
+        }
+
+        /// Returns the delayed deadline, if any.
+        pub const fn deadline(&self) -> Option<u64> {
+            self.deadline
+        }
+
+        /// Clears pending work only after an ACK was successfully transmitted.
+        /// This also supports acknowledgment piggybacked on outgoing data.
+        pub fn transmitted(&mut self) {
+            self.deadline = None;
+            self.immediate = false;
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn delay_second_segment_and_retry() {
+            let mut ack = DelayedAck::new(40).unwrap();
+            assert!(!ack.due(10));
+            ack.in_order(10);
+            assert_eq!(ack.deadline(), Some(50));
+            assert!(!ack.due(49));
+            assert!(ack.due(50));
+            assert!(ack.due(51));
+            ack.transmitted();
+            ack.in_order(60);
+            ack.in_order(61);
+            assert!(ack.due(61));
+            ack.transmitted();
+            assert!(!ack.due(100));
+            ack.force();
+            assert!(ack.due(100));
+        }
+
+        #[test]
+        fn delay_bounds_and_clock_saturation() {
+            assert!(DelayedAck::new(500).is_none());
+            let mut ack = DelayedAck::new(499).unwrap();
+            ack.in_order(u64::MAX - 1);
+            assert_eq!(ack.deadline(), Some(u64::MAX));
+            assert!(ack.due(u64::MAX));
+            let mut immediate = DelayedAck::new(0).unwrap();
+            immediate.in_order(0);
+            assert!(immediate.due(0));
+        }
+    }
+}
+
 /// Fixed TCP header length.
 pub const MIN_HEADER_LEN: usize = 20;
 
