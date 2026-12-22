@@ -200,6 +200,62 @@ pub fn encode_header(
     true
 }
 
+/// Mutable view of the declared UDP wire range, excluding trailing storage.
+pub struct UdpDatagramMut<'a> {
+    bytes: &'a mut [u8],
+}
+
+impl<'a> UdpDatagramMut<'a> {
+    /// Validates the datagram before borrowing its exact wire range.
+    pub fn parse(bytes: &'a mut [u8]) -> Result<Self, DatagramError> {
+        let length = UdpDatagramRef::parse(bytes)?.bytes().len();
+        Ok(Self {
+            bytes: &mut bytes[..length],
+        })
+    }
+
+    /// Borrows the current datagram without revalidating its unchanged length.
+    pub fn view(&self) -> UdpDatagramRef<'_> {
+        UdpDatagramRef { bytes: self.bytes }
+    }
+
+    /// Sets the source port and invalidates the previous checksum.
+    pub fn set_source_port(&mut self, port: u16) {
+        self.bytes[..2].copy_from_slice(&port.to_be_bytes());
+        self.bytes[6..8].fill(0);
+    }
+
+    /// Sets the destination port and invalidates the previous checksum.
+    pub fn set_destination_port(&mut self, port: u16) {
+        self.bytes[2..4].copy_from_slice(&port.to_be_bytes());
+        self.bytes[6..8].fill(0);
+    }
+
+    /// Borrows payload storage and invalidates the previous checksum.
+    pub fn payload_mut(&mut self) -> &mut [u8] {
+        self.bytes[6..8].fill(0);
+        &mut self.bytes[HEADER_LEN..]
+    }
+
+    /// Recomputes the IPv4 checksum after mutation.
+    pub fn update_ipv4(&mut self, source: Ipv4Address, destination: Ipv4Address) {
+        let length = self.bytes.len() as u16;
+        self.bytes[6..8].fill(0);
+        let value = checksum(self.bytes, ipv4_seed(source, destination, 17, length));
+        let value = if value == 0 { u16::MAX } else { value };
+        self.bytes[6..8].copy_from_slice(&value.to_be_bytes());
+    }
+
+    /// Recomputes the mandatory IPv6 checksum after mutation.
+    pub fn update_ipv6(&mut self, source: Ipv6Address, destination: Ipv6Address) {
+        let length = self.bytes.len() as u32;
+        self.bytes[6..8].fill(0);
+        let value = checksum(self.bytes, ipv6_seed(source, destination, 17, length));
+        let value = if value == 0 { u16::MAX } else { value };
+        self.bytes[6..8].copy_from_slice(&value.to_be_bytes());
+    }
+}
+
 /// A UDP datagram retaining its original storage owner.
 /// Structural validation never copies or flattens the payload.
 pub struct UdpDatagram<B>(B);
@@ -227,6 +283,26 @@ impl<B: AsRef<[u8]>> UdpDatagram<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mutable_view_preserves_storage_and_updates_checksum() {
+        let mut bytes = [0xa5; 16];
+        bytes[4..6].copy_from_slice(&11u16.to_be_bytes());
+        let address = bytes.as_ptr();
+        let source = Ipv6Address::new([1; 8]);
+        let destination = Ipv6Address::new([2; 8]);
+        let mut view = UdpDatagramMut::parse(&mut bytes).unwrap();
+        view.set_source_port(1234);
+        view.set_destination_port(53);
+        view.payload_mut().copy_from_slice(&[1, 2, 3]);
+        assert_eq!(view.view().checksum(), 0);
+        assert_eq!(view.view().bytes().as_ptr(), address);
+        view.update_ipv6(source, destination);
+        assert!(view.view().verify_ipv6(source, destination));
+        assert_eq!(view.view().source_port(), 1234);
+        assert_eq!(view.view().destination_port(), 53);
+        assert_eq!(&bytes[11..], &[0xa5; 5]);
+    }
 
     #[test]
     fn header_encoding_checks_length_before_writing() {
