@@ -973,7 +973,7 @@ pub mod scoreboard {
             if first == last && self.used == N {
                 return false;
             }
-            if last < self.used {
+            if last < self.used && last != first + 1 {
                 self.ranges.copy_within(last..self.used, first + 1);
             }
             self.ranges[first] = merged;
@@ -1005,7 +1005,9 @@ pub mod scoreboard {
                 return false;
             }
             let first = self.ranges[..self.used].partition_point(|r| r.1 <= count);
-            self.ranges.copy_within(first..self.used, 0);
+            if first != 0 && first < self.used {
+                self.ranges.copy_within(first..self.used, 0);
+            }
             self.used -= first;
             for range in &mut self.ranges[..self.used] {
                 range.0 = range.0.saturating_sub(count);
@@ -1059,6 +1061,29 @@ pub mod scoreboard {
             assert_eq!(board.first_gap(26, 8), Some((base.advance(16), 8)));
             board.clear();
             assert_eq!(board.first_gap(26, 8), Some((base.advance(6), 8)));
+        }
+
+        #[test]
+        fn extending_first_range_preserves_later_ranges() {
+            let base = Sequence(u32::MAX - 3);
+            let mut board = Scoreboard::<3>::new(base);
+            let block = |a, b| SackBlock {
+                left: base.advance(a),
+                right: base.advance(b),
+            };
+            assert!(board.insert(block(2, 4), 32));
+            assert!(board.insert(block(8, 10), 32));
+            assert!(board.insert(block(14, 16), 32));
+            assert!(board.insert(block(3, 6), 32));
+            assert!(
+                board.blocks().eq([block(2, 6), block(8, 10), block(14, 16)])
+            );
+            assert!(board.advance(base.advance(1), 32));
+            assert!(
+                board.blocks().eq([block(2, 6), block(8, 10), block(14, 16)])
+            );
+            assert!(board.advance(base.advance(16), 31));
+            assert_eq!(board.blocks().len(), 0);
         }
 
         #[test]
