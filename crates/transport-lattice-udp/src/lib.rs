@@ -285,6 +285,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn scatter_checksum_rejects_incomplete_and_excess_wire_data() {
+        let source = Ipv4Address::new(192, 0, 2, 1);
+        let destination = Ipv4Address::new(198, 51, 100, 2);
+        let source6 = Ipv6Address::new([1; 8]);
+        let destination6 = Ipv6Address::new([2; 8]);
+        let mut header = [0; HEADER_LEN];
+        assert!(encode_header(&mut header, 1234, 53, 3));
+        let payload = [1, 2, 3];
+        let length = HEADER_LEN + payload.len();
+        for data in [&payload[..2], &payload[..0]] {
+            let segments = [&header[..], data];
+            assert_eq!(
+                checksum_ipv4_segments(source, destination, length, segments),
+                None
+            );
+            assert_eq!(
+                checksum_ipv6_segments(source6, destination6, length, segments),
+                None
+            );
+        }
+        let segments = [&header[..], &payload[..], &[4][..]];
+        assert_eq!(
+            checksum_ipv4_segments(source, destination, length, segments),
+            None
+        );
+        assert_eq!(
+            checksum_ipv6_segments(source6, destination6, length, segments),
+            None
+        );
+    }
+
+    #[test]
     fn mutable_view_preserves_storage_and_updates_checksum() {
         let mut bytes = [0xa5; 16];
         bytes[4..6].copy_from_slice(&11u16.to_be_bytes());
