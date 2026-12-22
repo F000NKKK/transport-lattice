@@ -403,6 +403,106 @@ impl<'a> TcpOption<'a> {
     }
 }
 
+/// Writes TCP options into caller-owned header storage without allocation.
+pub struct OptionWriter<'a> {
+    buffer: &'a mut [u8],
+    used: usize,
+}
+
+impl<'a> OptionWriter<'a> {
+    /// Accepts an option area of at most forty bytes.
+    pub fn new(buffer: &'a mut [u8]) -> Option<Self> {
+        if buffer.len() > 40 {
+            return None;
+        }
+        Some(Self { buffer, used: 0 })
+    }
+
+    /// Appends a length-prefixed option atomically.
+    fn append(&mut self, kind: u8, data: &[u8]) -> bool {
+        let length = data.len() + 2;
+        let Some(target) = self.buffer.get_mut(self.used..self.used + length) else {
+            return false;
+        };
+        target[0] = kind;
+        target[1] = length as u8;
+        target[2..].copy_from_slice(data);
+        self.used += length;
+        true
+    }
+
+    /// Appends a single-byte NOP.
+    pub fn nop(&mut self) -> bool {
+        let Some(byte) = self.buffer.get_mut(self.used) else {
+            return false;
+        };
+        *byte = 1;
+        self.used += 1;
+        true
+    }
+
+    /// Appends the maximum segment size option.
+    pub fn mss(&mut self, value: u16) -> bool {
+        self.append(2, &value.to_be_bytes())
+    }
+
+    /// Appends a valid window scale (zero through fourteen).
+    pub fn window_scale(&mut self, scale: u8) -> bool {
+        scale <= 14 && self.append(3, &[scale])
+    }
+
+    /// Appends SACK permitted.
+    pub fn sack_permitted(&mut self) -> bool {
+        self.append(4, &[])
+    }
+
+    /// Appends a timestamp and echoed timestamp.
+    pub fn timestamp(&mut self, value: u32, echo: u32) -> bool {
+        let mut data = [0; 8];
+        data[..4].copy_from_slice(&value.to_be_bytes());
+        data[4..].copy_from_slice(&echo.to_be_bytes());
+        self.append(8, &data)
+    }
+
+    /// Appends one to four valid SACK blocks without intermediate storage.
+    pub fn sack(&mut self, blocks: &[SackBlock]) -> bool {
+        if blocks.is_empty() || blocks.len() > 4 || blocks.iter().any(|b| b.length().is_none()) {
+            return false;
+        }
+        let length = 2 + blocks.len() * 8;
+        let Some(target) = self.buffer.get_mut(self.used..self.used + length) else {
+            return false;
+        };
+        target[0] = 5;
+        target[1] = length as u8;
+        for (block, bytes) in blocks.iter().zip(target[2..].chunks_exact_mut(8)) {
+            bytes[..4].copy_from_slice(&block.left.0.to_be_bytes());
+            bytes[4..].copy_from_slice(&block.right.0.to_be_bytes());
+        }
+        self.used += length;
+        true
+    }
+
+    /// Returns the number of encoded bytes before padding.
+    pub const fn len(&self) -> usize {
+        self.used
+    }
+
+    /// Reports whether no options have been written.
+    pub const fn is_empty(&self) -> bool {
+        self.used == 0
+    }
+
+    /// Pads to a four-byte boundary with EOL/zero bytes and returns the used area.
+    /// Returns None if the provided storage cannot accommodate padding.
+    pub fn finish(self) -> Option<&'a mut [u8]> {
+        let end = (self.used + 3) & !3;
+        let bytes = self.buffer.get_mut(..end)?;
+        bytes[self.used..].fill(0);
+        Some(bytes)
+    }
+}
+
 /// Malformed TCP option encoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OptionError {
@@ -683,6 +783,39 @@ impl<B: AsRef<[u8]>> TcpSegment<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn option_writer_roundtrip_and_capacity() {
+        let mut bytes = [0xa5; 40];
+        let mut writer = OptionWriter::new(&mut bytes).unwrap();
+        assert!(writer.is_empty());
+        assert!(writer.mss(1460));
+        assert!(!writer.window_scale(15));
+        assert!(writer.window_scale(7));
+        assert!(writer.sack_permitted());
+        assert!(writer.timestamp(42, 17));
+        let block = SackBlock {
+            left: Sequence(u32::MAX),
+            right: Sequence(2),
+        };
+        assert!(writer.sack(&[block]));
+        assert!(!writer.sack(&[block; 4]));
+        assert_eq!(writer.len(), 29);
+        let options = writer.finish().unwrap();
+        assert_eq!(options.len(), 32);
+        let mut iter = TcpOptions { remaining: options };
+        assert_eq!(iter.next().unwrap().unwrap().decode(), Ok(DecodedOption::MaximumSegmentSize(1460)));
+        assert_eq!(iter.next().unwrap().unwrap().decode(), Ok(DecodedOption::WindowScale(7)));
+        assert_eq!(iter.next().unwrap().unwrap().decode(), Ok(DecodedOption::SackPermitted));
+        assert_eq!(iter.next().unwrap().unwrap().decode(), Ok(DecodedOption::Timestamp(42, 17)));
+        let DecodedOption::Sack(data) = iter.next().unwrap().unwrap().decode().unwrap() else {
+            panic!("expected SACK");
+        };
+        assert_eq!(sack_blocks(data).unwrap().next(), Some(block));
+        assert_eq!(iter.next(), Some(Ok(TcpOption::End)));
+        assert_eq!(iter.next(), None);
+        assert_eq!(&bytes[32..], &[0xa5; 8]);
+    }
 
     #[test]
     fn header_encoding_preserves_options_and_rejects_invalid_lengths() {
