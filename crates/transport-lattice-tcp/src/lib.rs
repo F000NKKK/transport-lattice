@@ -1017,6 +1017,9 @@ pub mod scoreboard {
             if outstanding >= 0x8000_0000 || count > outstanding {
                 return false;
             }
+            if count == 0 {
+                return true;
+            }
             let first = self.ranges[..self.used].partition_point(|r| r.1 <= count);
             if first != 0 && first < self.used {
                 self.ranges.copy_within(first..self.used, 0);
@@ -1442,6 +1445,26 @@ pub mod sender {
             assert_eq!(sender.deadline(), Some(3100));
             assert_eq!(sender.acknowledge(Sequence(2010), 1200), Some((1000, None)));
             assert_eq!(sender.deadline(), None);
+        }
+
+        #[test]
+        fn rejected_transmissions_and_duplicate_acks_preserve_timer() {
+            let start = Sequence(u32::MAX - 499);
+            let mut sender = Sender::<2>::new(start, 1000, 1000).unwrap();
+            assert_eq!(sender.sent(1000, 10), Some(start));
+            let original = sender;
+            assert_eq!(sender.sent(0, 11), None);
+            assert_eq!(sender.sent(1, 11), None);
+            assert_eq!(sender.acknowledge(start.advance(1001), 20), None);
+            assert_eq!(sender.acknowledge(start, 20), Some((0, None)));
+            assert_eq!(sender.poll_timeout(1009), None);
+            assert_eq!(sender, original);
+            assert_eq!(
+                sender.acknowledge(start.advance(1000), 30),
+                Some((1000, Some(20)))
+            );
+            assert_eq!(sender.deadline(), None);
+            assert_eq!(sender.poll_timeout(1010), None);
         }
 
         #[test]
