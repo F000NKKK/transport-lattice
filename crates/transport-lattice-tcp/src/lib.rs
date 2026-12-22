@@ -583,6 +583,124 @@ pub mod retransmission {
     }
 }
 
+/// Bounded selective acknowledgment tracking relative to a cumulative ACK.
+pub mod scoreboard {
+    use super::{SackBlock, Sequence};
+
+    /// Sorted, merged SACK ranges stored inline without payload ownership.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Scoreboard<const N: usize> {
+        base: Sequence,
+        ranges: [(u32, u32); N],
+        used: usize,
+    }
+
+    impl<const N: usize> Scoreboard<N> {
+        /// Creates an empty scoreboard at the cumulative ACK.
+        pub const fn new(base: Sequence) -> Self {
+            Self { base, ranges: [(0, 0); N], used: 0 }
+        }
+
+        /// Records a SACK block entirely within outstanding sequence space.
+        /// Invalid blocks and exhausted capacity leave the scoreboard unchanged.
+        pub fn insert(&mut self, block: SackBlock, outstanding: u32) -> bool {
+            let start = self.base.distance_to(block.left);
+            let end = self.base.distance_to(block.right);
+            if outstanding >= 0x8000_0000 || start >= end || end > outstanding {
+                return false;
+            }
+            let first = self.ranges[..self.used].partition_point(|r| r.1 < start);
+            let mut last = first;
+            let mut merged = (start, end);
+            while last < self.used && self.ranges[last].0 <= merged.1 {
+                merged.0 = merged.0.min(self.ranges[last].0);
+                merged.1 = merged.1.max(self.ranges[last].1);
+                last += 1;
+            }
+            if first == last && self.used == N {
+                return false;
+            }
+            if last < self.used {
+                self.ranges.copy_within(last..self.used, first + 1);
+            }
+            self.ranges[first] = merged;
+            self.used = self.used - (last - first) + 1;
+            true
+        }
+
+        /// Advances the cumulative ACK, trimming or removing acknowledged ranges.
+        pub fn advance(&mut self, ack: Sequence, outstanding: u32) -> bool {
+            let count = self.base.distance_to(ack);
+            if outstanding >= 0x8000_0000 || count > outstanding {
+                return false;
+            }
+            let first = self.ranges[..self.used].partition_point(|r| r.1 <= count);
+            self.ranges.copy_within(first..self.used, 0);
+            self.used -= first;
+            for range in &mut self.ranges[..self.used] {
+                range.0 = range.0.saturating_sub(count);
+                range.1 -= count;
+            }
+            self.base = ack;
+            true
+        }
+
+        /// Returns the first unsacked range, bounded by the outstanding length and MSS.
+        /// This is a candidate range, not a loss-detection decision.
+        pub fn first_gap(&self, outstanding: u32, maximum: u32) -> Option<(Sequence, u32)> {
+            if outstanding >= 0x8000_0000 || maximum == 0 {
+                return None;
+            }
+            let mut cursor = 0;
+            for &(start, end) in &self.ranges[..self.used] {
+                if start > cursor {
+                    let length = start.min(outstanding).saturating_sub(cursor).min(maximum);
+                    return (length != 0).then(|| (self.base.advance(cursor), length));
+                }
+                cursor = cursor.max(end);
+            }
+            let length = outstanding.saturating_sub(cursor).min(maximum);
+            (length != 0).then(|| (self.base.advance(cursor), length))
+        }
+
+        /// Clears selective acknowledgments after an RTO (the peer may renege).
+        pub fn clear(&mut self) {
+            self.used = 0;
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn merge_wrap_trim_and_capacity() {
+            let base = Sequence(u32::MAX - 7);
+            let mut board = Scoreboard::<2>::new(base);
+            let block = |a, b| SackBlock { left: base.advance(a), right: base.advance(b) };
+            assert!(board.insert(block(4, 8), 32));
+            assert!(board.insert(block(12, 16), 32));
+            let original = board;
+            assert!(!board.insert(block(20, 24), 32));
+            assert_eq!(board, original);
+            assert!(board.insert(block(8, 12), 32));
+            assert_eq!(board.first_gap(32, 8), Some((base, 4)));
+            assert!(board.advance(base.advance(6), 32));
+            assert_eq!(board.first_gap(26, 8), Some((base.advance(16), 8)));
+            board.clear();
+            assert_eq!(board.first_gap(26, 8), Some((base.advance(6), 8)));
+        }
+
+        #[test]
+        fn zero_capacity_and_invalid_ranges() {
+            let mut board = Scoreboard::<0>::new(Sequence(10));
+            assert!(!board.insert(SackBlock { left: Sequence(11), right: Sequence(12) }, 10));
+            assert!(!board.advance(Sequence(21), 10));
+            assert_eq!(board.first_gap(10, 4), Some((Sequence(10), 4)));
+        }
+    }
+}
+
 /// Fixed TCP header length.
 pub const MIN_HEADER_LEN: usize = 20;
 
