@@ -1411,6 +1411,7 @@ pub mod connection {
     pub struct Connection<const TX: usize, const RX: usize> {
         sender: Sender<TX>,
         receiver: ReceiveQueue<RX>,
+        ack: super::delayed_ack::DelayedAck,
     }
 
     impl<const TX: usize, const RX: usize> Connection<TX, RX> {
@@ -1425,6 +1426,7 @@ pub mod connection {
             Some(Self {
                 sender: Sender::new(send, peer_window, mss)?,
                 receiver: ReceiveQueue::new(receive, receive_capacity)?,
+                ack: super::delayed_ack::DelayedAck::new(40)?,
             })
         }
 
@@ -1494,6 +1496,43 @@ pub mod connection {
             self.receiver.commit(block)
         }
 
+        /// Receives data and schedules its acknowledgment using monotonic time.
+        pub fn receive_at(
+            &mut self,
+            start: Sequence,
+            payload: &[u8],
+            now: u64,
+            store: impl FnMut(Sequence, &[u8]) -> bool,
+        ) -> Option<u32> {
+            let in_order = start == self.acknowledgment();
+            let had_gap = self.sacks().len() != 0;
+            let result = self.receive(start, payload, store);
+            match result {
+                Some(length) if in_order && !had_gap && length != 0 => {
+                    self.ack.in_order(now);
+                }
+                Some(_) => self.ack.force(),
+                None if !payload.is_empty() => self.ack.force(),
+                None => {}
+            }
+            result
+        }
+
+        /// Indicates whether an ACK should be sent immediately.
+        pub fn ack_due(&self, now: u64) -> bool {
+            self.ack.due(now)
+        }
+
+        /// Returns the pending delayed ACK deadline.
+        pub const fn ack_deadline(&self) -> Option<u64> {
+            self.ack.deadline()
+        }
+
+        /// Clears pending ACK work after successful transmission.
+        pub fn ack_transmitted(&mut self) {
+            self.ack.transmitted();
+        }
+
         /// Releases contiguous bytes consumed by the application.
         pub fn release(&mut self, length: u32) -> bool {
             self.receiver.release(length)
@@ -1503,6 +1542,24 @@ pub mod connection {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn acknowledgment_policy_tracks_gap_closure() {
+            let mut connection =
+                Connection::<2, 2>::established(Sequence(10), Sequence(100), 4096, 8, 1000)
+                    .unwrap();
+            assert_eq!(connection.receive_at(Sequence(100), &[1], 10, |_, _| true), Some(1));
+            assert_eq!(connection.ack_deadline(), Some(50));
+            assert!(!connection.ack_due(49));
+            assert!(connection.ack_due(50));
+            connection.ack_transmitted();
+            assert_eq!(connection.receive_at(Sequence(103), &[4], 60, |_, _| true), Some(0));
+            assert!(connection.ack_due(60));
+            connection.ack_transmitted();
+            assert_eq!(connection.receive_at(Sequence(101), &[2, 3], 61, |_, _| true), Some(3));
+            assert!(connection.ack_due(61));
+            assert_eq!(connection.acknowledgment(), Sequence(104));
+        }
 
         #[test]
         fn bidirectional_sequence_spaces_are_independent() {
