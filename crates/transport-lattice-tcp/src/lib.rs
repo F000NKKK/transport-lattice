@@ -1693,6 +1693,80 @@ pub mod delayed_ack {
     }
 }
 
+/// Zero-window probe scheduling, independent of retransmission recovery.
+pub mod persist {
+    /// Tracks probe deadlines while the peer advertises a closed window.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+    pub struct PersistTimer {
+        deadline: Option<u64>,
+        interval: u32,
+    }
+
+    impl PersistTimer {
+        /// Arms the timer only while the window is closed and data is pending.
+        /// Repeated observations do not postpone an existing deadline.
+        pub fn observe(&mut self, now: u64, closed: bool, pending: bool, rto: u32) {
+            if !closed || !pending {
+                *self = Self::default();
+            } else if self.deadline.is_none() {
+                self.interval = rto.clamp(1000, 60_000);
+                self.deadline = Some(now.saturating_add(u64::from(self.interval)));
+            }
+        }
+
+        /// Returns the next probe deadline.
+        pub const fn deadline(&self) -> Option<u64> {
+            self.deadline
+        }
+
+        /// Indicates whether a probe is due, without consuming the request.
+        pub fn due(&self, now: u64) -> bool {
+            self.deadline.is_some_and(|deadline| now >= deadline)
+        }
+
+        /// Advances the deadline after a successfully transmitted probe.
+        pub fn transmitted(&mut self, now: u64) -> bool {
+            if !self.due(now) {
+                return false;
+            }
+            self.interval = self.interval.saturating_mul(2).min(60_000);
+            self.deadline = Some(now.saturating_add(u64::from(self.interval)));
+            true
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn probe_retry_backoff_and_window_reopening() {
+            let mut timer = PersistTimer::default();
+            timer.observe(10, true, true, 1000);
+            timer.observe(500, true, true, 2000);
+            assert_eq!(timer.deadline(), Some(1010));
+            assert!(!timer.transmitted(1009));
+            assert!(timer.due(1010));
+            assert!(timer.due(1011));
+            assert!(timer.transmitted(1011));
+            assert_eq!(timer.deadline(), Some(3011));
+            timer.observe(2000, false, true, 1000);
+            assert_eq!(timer.deadline(), None);
+            timer.observe(2001, true, false, 1000);
+            assert_eq!(timer.deadline(), None);
+        }
+
+        #[test]
+        fn interval_is_bounded() {
+            let mut timer = PersistTimer::default();
+            timer.observe(0, true, true, u32::MAX);
+            assert_eq!(timer.deadline(), Some(60_000));
+            assert!(timer.transmitted(60_000));
+            assert_eq!(timer.deadline(), Some(120_000));
+        }
+    }
+}
+
 /// Fixed TCP header length.
 pub const MIN_HEADER_LEN: usize = 20;
 
