@@ -1238,7 +1238,7 @@ pub mod congestion {
 
 /// Established TCP sender accounting, independent of payload storage and I/O.
 pub mod sender {
-    use super::{congestion::Reno, retransmission::Tracker, scoreboard::Scoreboard, SackBlock, SendWindow, Sequence};
+    use super::{congestion::Reno, retransmission::Tracker, scoreboard::Scoreboard, SackBlock, SendWindow, Sequence, RttEstimator, RetransmissionTimer};
 
     /// Coordinates flow control, congestion control and outstanding sequence space.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1248,6 +1248,8 @@ pub mod sender {
         tracker: Tracker,
         scoreboard: Scoreboard<N>,
         mss: u32,
+        rtt: RttEstimator,
+        timer: RetransmissionTimer,
     }
 
     impl<const N: usize> Sender<N> {
@@ -1259,6 +1261,8 @@ pub mod sender {
                 tracker: Tracker::default(),
                 scoreboard: Scoreboard::new(initial),
                 mss: u32::from(mss),
+                rtt: RttEstimator::new(),
+                timer: RetransmissionTimer::default(),
             })
         }
 
@@ -1276,7 +1280,9 @@ pub mod sender {
             if !self.tracker.sent(start, length, now) {
                 return None;
             }
-            self.window.reserve(length)
+            let sequence = self.window.reserve(length)?;
+            self.timer.arm(now, &self.rtt);
+            Some(sequence)
         }
 
         /// Applies a validated cumulative ACK and returns an optional RTT sample.
@@ -1292,8 +1298,16 @@ pub mod sender {
             }
             let result = self.tracker.acknowledge(ack, now)?;
             self.scoreboard.advance(ack, outstanding);
-            self.window.acknowledge(ack);
+            let _ = self.window.acknowledge(ack);
             self.congestion.acknowledge(count);
+            if let Some(sample) = result.1 {
+                self.rtt.sample(sample);
+            }
+            if self.window.outstanding() == 0 {
+                self.timer.disarm();
+            } else {
+                self.timer.restart(now, &self.rtt);
+            }
             Some(result)
         }
 
@@ -1316,6 +1330,26 @@ pub mod sender {
             }
         }
 
+        /// Returns the next retransmission deadline in monotonic milliseconds.
+        pub const fn deadline(&self) -> Option<u64> {
+            self.timer.deadline()
+        }
+
+        /// Returns the current retransmission timeout in milliseconds.
+        pub const fn rto(&self) -> u32 {
+            self.rtt.timeout()
+        }
+
+        /// Requests timeout recovery only when the timer is due.
+        pub fn poll_timeout(&mut self, now: u64) -> Option<(Sequence, u32)> {
+            if !self.timer.expired(now) {
+                return None;
+            }
+            let range = self.timeout()?;
+            self.timer.on_timeout(now, &mut self.rtt);
+            Some(range)
+        }
+
         /// Applies timeout recovery and requests the oldest outstanding segment.
         pub fn timeout(&mut self) -> Option<(Sequence, u32)> {
             let flight = self.window.outstanding();
@@ -1331,6 +1365,23 @@ pub mod sender {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn timer_tracks_oldest_flight_and_backs_off() {
+            let mut sender = Sender::<2>::new(Sequence(10), 4000, 1000).unwrap();
+            assert_eq!(sender.deadline(), None);
+            assert_eq!(sender.sent(1000, 10), Some(Sequence(10)));
+            assert_eq!(sender.sent(1000, 20), Some(Sequence(1010)));
+            assert_eq!(sender.deadline(), Some(1010));
+            assert_eq!(sender.poll_timeout(1009), None);
+            assert_eq!(sender.poll_timeout(1010), Some((Sequence(10), 1000)));
+            assert_eq!(sender.rto(), 2000);
+            assert_eq!(sender.deadline(), Some(3010));
+            assert_eq!(sender.acknowledge(Sequence(1010), 1100), Some((1000, None)));
+            assert_eq!(sender.deadline(), Some(3100));
+            assert_eq!(sender.acknowledge(Sequence(2010), 1200), Some((1000, None)));
+            assert_eq!(sender.deadline(), None);
+        }
 
         #[test]
         fn sender_wrap_ack_and_timeout() {
