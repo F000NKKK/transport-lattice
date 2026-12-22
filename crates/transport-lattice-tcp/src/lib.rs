@@ -866,6 +866,121 @@ pub mod congestion {
     }
 }
 
+/// Established TCP sender accounting, independent of payload storage and I/O.
+pub mod sender {
+    use super::{congestion::Reno, retransmission::Tracker, scoreboard::Scoreboard, SackBlock, SendWindow, Sequence};
+
+    /// Coordinates flow control, congestion control and outstanding sequence space.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Sender<const N: usize> {
+        window: SendWindow,
+        congestion: Reno,
+        tracker: Tracker,
+        scoreboard: Scoreboard<N>,
+        mss: u32,
+    }
+
+    impl<const N: usize> Sender<N> {
+        /// Creates an established sender at its first data sequence number.
+        pub fn new(initial: Sequence, advertised: u16, mss: u16) -> Option<Self> {
+            Some(Self {
+                window: SendWindow::new(initial, advertised),
+                congestion: Reno::new(mss)?,
+                tracker: Tracker::default(),
+                scoreboard: Scoreboard::new(initial),
+                mss: u32::from(mss),
+            })
+        }
+
+        /// Available new data allowance, limited to one segment.
+        pub fn available(&self) -> u32 {
+            self.window.available().min(self.congestion.window().saturating_sub(self.window.outstanding())).min(self.mss)
+        }
+
+        /// Records a committed transmission without owning or copying its payload.
+        pub fn sent(&mut self, length: u32, now: u64) -> Option<Sequence> {
+            if length == 0 || length > self.available() {
+                return None;
+            }
+            let start = self.window.next();
+            if !self.tracker.sent(start, length, now) {
+                return None;
+            }
+            self.window.reserve(length)
+        }
+
+        /// Applies a validated cumulative ACK and returns an optional RTT sample.
+        /// Duplicate ACK classification is deliberately separate.
+        pub fn acknowledge(&mut self, ack: Sequence, now: u64) -> Option<(u32, Option<u32>)> {
+            let outstanding = self.window.outstanding();
+            let count = self.window.unacknowledged().distance_to(ack);
+            if count > outstanding {
+                return None;
+            }
+            if count == 0 {
+                return Some((0, None));
+            }
+            let result = self.tracker.acknowledge(ack, now)?;
+            self.scoreboard.advance(ack, outstanding);
+            self.window.acknowledge(ack);
+            self.congestion.acknowledge(count);
+            Some(result)
+        }
+
+        /// Records a validated selective acknowledgment.
+        pub fn sack(&mut self, block: SackBlock) -> bool {
+            self.scoreboard.insert(block, self.window.outstanding())
+        }
+
+        /// Applies an already validated peer window advertisement.
+        pub fn advertise(&mut self, window: u16, scale: u8) -> bool {
+            self.window.set_advertised(window, scale)
+        }
+
+        /// Processes a qualified duplicate ACK and requests fast retransmission.
+        pub fn duplicate_ack(&mut self) -> Option<(Sequence, u32)> {
+            if self.congestion.duplicate_ack(self.window.outstanding()) {
+                self.tracker.retransmit(self.mss)
+            } else {
+                None
+            }
+        }
+
+        /// Applies timeout recovery and requests the oldest outstanding segment.
+        pub fn timeout(&mut self) -> Option<(Sequence, u32)> {
+            let flight = self.window.outstanding();
+            if flight == 0 {
+                return None;
+            }
+            self.congestion.timeout(flight);
+            self.scoreboard.clear();
+            self.tracker.retransmit(self.mss)
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn sender_wrap_ack_and_timeout() {
+            let start = Sequence(u32::MAX - 499);
+            let mut sender = Sender::<4>::new(start, 2000, 1000).unwrap();
+            assert_eq!(sender.sent(1000, 10), Some(start));
+            assert_eq!(sender.sent(1000, 11), Some(start.advance(1000)));
+            assert_eq!(sender.available(), 0);
+            let before = sender;
+            assert_eq!(sender.acknowledge(start.advance(2001), 20), None);
+            assert_eq!(sender, before);
+            assert_eq!(sender.acknowledge(start.advance(1000), 20), Some((1000, None)));
+            assert_eq!(sender.timeout(), Some((start.advance(1000), 1000)));
+            assert_eq!(sender.available(), 0);
+            assert_eq!(sender.acknowledge(start.advance(2000), 30), Some((1000, None)));
+            assert_eq!(sender.available(), 1000);
+        }
+    }
+}
+
 /// Fixed TCP header length.
 pub const MIN_HEADER_LEN: usize = 20;
 
