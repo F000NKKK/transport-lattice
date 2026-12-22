@@ -1809,6 +1809,108 @@ pub mod persist {
     }
 }
 
+/// Optional idle connection probing with explicit transmission confirmation.
+pub mod keepalive {
+    /// Result of polling an idle connection.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Action {
+        /// No work is due.
+        Wait,
+        /// Send an idle connection probe.
+        Probe,
+        /// The configured unanswered probe budget has been exhausted.
+        Expired,
+    }
+
+    /// Keepalive policy using caller-supplied monotonic milliseconds.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Keepalive {
+        idle: u64,
+        interval: u64,
+        limit: u8,
+        sent: u8,
+        deadline: u64,
+    }
+
+    impl Keepalive {
+        /// Enables keepalive with nonzero intervals and probe budget.
+        pub fn new(now: u64, idle: u64, interval: u64, limit: u8) -> Option<Self> {
+            if idle == 0 || interval == 0 || limit == 0 {
+                return None;
+            }
+            Some(Self {
+                idle,
+                interval,
+                limit,
+                sent: 0,
+                deadline: now.saturating_add(idle),
+            })
+        }
+
+        /// Restarts idle detection after validated peer activity.
+        pub fn activity(&mut self, now: u64) {
+            self.sent = 0;
+            self.deadline = now.saturating_add(self.idle);
+        }
+
+        /// Returns the next probe or expiration deadline.
+        pub const fn deadline(&self) -> u64 {
+            self.deadline
+        }
+
+        /// Polls without consuming a probe request.
+        pub fn poll(&self, now: u64) -> Action {
+            if now < self.deadline {
+                Action::Wait
+            } else if self.sent == self.limit {
+                Action::Expired
+            } else {
+                Action::Probe
+            }
+        }
+
+        /// Counts a probe only after successful transmission.
+        pub fn transmitted(&mut self, now: u64) -> bool {
+            if self.poll(now) != Action::Probe {
+                return false;
+            }
+            self.sent += 1;
+            self.deadline = now.saturating_add(self.interval);
+            true
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn unanswered_probes_and_activity_reset() {
+            let mut timer = Keepalive::new(10, 100, 20, 2).unwrap();
+            assert_eq!(timer.poll(109), Action::Wait);
+            assert_eq!(timer.poll(110), Action::Probe);
+            assert_eq!(timer.poll(111), Action::Probe);
+            assert!(timer.transmitted(111));
+            assert_eq!(timer.poll(130), Action::Wait);
+            assert!(timer.transmitted(131));
+            assert_eq!(timer.poll(151), Action::Expired);
+            assert!(!timer.transmitted(151));
+            timer.activity(152);
+            assert_eq!(timer.deadline(), 252);
+            assert_eq!(timer.poll(252), Action::Probe);
+        }
+
+        #[test]
+        fn invalid_configuration_and_saturating_deadline() {
+            assert!(Keepalive::new(0, 0, 1, 1).is_none());
+            assert!(Keepalive::new(0, 1, 0, 1).is_none());
+            assert!(Keepalive::new(0, 1, 1, 0).is_none());
+            let timer = Keepalive::new(u64::MAX - 1, 10, 1, 1).unwrap();
+            assert_eq!(timer.deadline(), u64::MAX);
+        }
+    }
+}
+
 /// Fixed TCP header length.
 pub const MIN_HEADER_LEN: usize = 20;
 
