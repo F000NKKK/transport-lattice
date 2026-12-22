@@ -459,6 +459,130 @@ pub mod lifecycle {
     }
 }
 
+/// Allocation-free tracking of outstanding contiguous TCP sequence space.
+pub mod retransmission {
+    use super::Sequence;
+
+    /// Outstanding transmission metadata; payload storage is external.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Flight {
+        /// First outstanding sequence number.
+        pub start: Sequence,
+        /// Outstanding sequence-space length.
+        pub length: u32,
+        /// Original transmission time in monotonic milliseconds.
+        pub sent_at: u64,
+        /// Whether any part has been retransmitted.
+        pub retransmitted: bool,
+    }
+
+    /// Tracks a bounded contiguous flight and conservative Karn RTT eligibility.
+    #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+    pub struct Tracker {
+        flight: Option<Flight>,
+    }
+
+    impl Tracker {
+        /// Returns current outstanding metadata.
+        pub const fn flight(&self) -> Option<Flight> {
+            self.flight
+        }
+
+        /// Records a new contiguous transmission, rejecting ambiguous sequence spans.
+        pub fn sent(&mut self, start: Sequence, length: u32, now: u64) -> bool {
+            if length == 0 || length >= 0x8000_0000 {
+                return false;
+            }
+            if let Some(flight) = &mut self.flight {
+                if flight.start.advance(flight.length) != start || now < flight.sent_at {
+                    return false;
+                }
+                let Some(total) = flight.length.checked_add(length) else {
+                    return false;
+                };
+                if total >= 0x8000_0000 {
+                    return false;
+                }
+                flight.length = total;
+            } else {
+                self.flight = Some(Flight {
+                    start,
+                    length,
+                    sent_at: now,
+                    retransmitted: false,
+                });
+            }
+            true
+        }
+
+        /// Returns the oldest outstanding range limited to the requested segment size.
+        /// Marks the flight RTT-ineligible only when a nonempty range is selected.
+        pub fn retransmit(&mut self, maximum: u32) -> Option<(Sequence, u32)> {
+            let flight = self.flight.as_mut()?;
+            if maximum == 0 {
+                return None;
+            }
+            flight.retransmitted = true;
+            Some((flight.start, flight.length.min(maximum)))
+        }
+
+        /// Applies a cumulative ACK, returning newly acknowledged sequence bytes.
+        /// A sample is returned only when the entire flight is acknowledged without retransmission.
+        pub fn acknowledge(&mut self, ack: Sequence, now: u64) -> Option<(u32, Option<u32>)> {
+            let flight = self.flight.as_mut()?;
+            let count = flight.start.distance_to(ack);
+            if count > flight.length || now < flight.sent_at {
+                return None;
+            }
+            if count == flight.length {
+                let sample = if flight.retransmitted {
+                    None
+                } else {
+                    Some(u32::try_from(now - flight.sent_at).unwrap_or(u32::MAX))
+                };
+                self.flight = None;
+                return Some((count, sample));
+            }
+            flight.start = ack;
+            flight.length -= count;
+            // A partial ACK makes the original timestamp unsuitable for later samples.
+            if count != 0 {
+                flight.retransmitted = true;
+            }
+            Some((count, None))
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn wrapping_flight_and_partial_ack() {
+            let mut tracker = Tracker::default();
+            assert!(tracker.sent(Sequence(u32::MAX - 3), 4, 10));
+            assert!(tracker.sent(Sequence(0), 8, 11));
+            let original = tracker;
+            assert!(!tracker.sent(Sequence(9), 1, 12));
+            assert_eq!(tracker.acknowledge(Sequence(9), 20), None);
+            assert_eq!(tracker, original);
+            assert_eq!(tracker.acknowledge(Sequence(2), 20), Some((6, None)));
+            assert_eq!(tracker.retransmit(4), Some((Sequence(2), 4)));
+            assert_eq!(tracker.acknowledge(Sequence(8), 30), Some((6, None)));
+            assert_eq!(tracker.flight(), None);
+        }
+
+        #[test]
+        fn clean_flight_produces_rtt_sample() {
+            let mut tracker = Tracker::default();
+            assert!(tracker.sent(Sequence(10), 20, 100));
+            assert_eq!(tracker.retransmit(0), None);
+            assert_eq!(tracker.acknowledge(Sequence(10), 110), Some((0, None)));
+            assert_eq!(tracker.acknowledge(Sequence(30), 125), Some((20, Some(25))));
+        }
+    }
+}
+
 /// Fixed TCP header length.
 pub const MIN_HEADER_LEN: usize = 20;
 
