@@ -615,6 +615,47 @@ pub fn update_checksum_ipv6(
     true
 }
 
+/// Fields of a TCP header, excluding data offset and checksum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeaderFields {
+    /// Source port.
+    pub source_port: u16,
+    /// Destination port.
+    pub destination_port: u16,
+    /// Sequence number.
+    pub sequence: Sequence,
+    /// Acknowledgment number.
+    pub acknowledgment: Sequence,
+    /// Eight traditional control flags.
+    pub flags: u8,
+    /// Advertised window.
+    pub window: u16,
+    /// Urgent pointer.
+    pub urgent_pointer: u16,
+}
+
+impl HeaderFields {
+    /// Encodes the fixed header and preserves the caller's existing options.
+    /// The slice must be exactly 20 to 60 bytes and aligned to four bytes in length.
+    /// Invalid lengths leave the slice unchanged. The checksum is initially zero.
+    pub fn encode(self, header: &mut [u8]) -> Result<(), SegmentError> {
+        let length = header.len();
+        if !(MIN_HEADER_LEN..=60).contains(&length) || !length.is_multiple_of(4) {
+            return Err(SegmentError::HeaderLength);
+        }
+        header[..2].copy_from_slice(&self.source_port.to_be_bytes());
+        header[2..4].copy_from_slice(&self.destination_port.to_be_bytes());
+        header[4..8].copy_from_slice(&self.sequence.0.to_be_bytes());
+        header[8..12].copy_from_slice(&self.acknowledgment.0.to_be_bytes());
+        header[12] = ((length / 4) as u8) << 4;
+        header[13] = self.flags;
+        header[14..16].copy_from_slice(&self.window.to_be_bytes());
+        header[16..18].fill(0);
+        header[18..20].copy_from_slice(&self.urgent_pointer.to_be_bytes());
+        Ok(())
+    }
+}
+
 /// A TCP segment retaining its original storage owner.
 /// Structural validation never copies or flattens the payload.
 pub struct TcpSegment<B>(B);
@@ -642,6 +683,39 @@ impl<B: AsRef<[u8]>> TcpSegment<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn header_encoding_preserves_options_and_rejects_invalid_lengths() {
+        let fields = HeaderFields {
+            source_port: 1234,
+            destination_port: 443,
+            sequence: Sequence(u32::MAX),
+            acknowledgment: Sequence(42),
+            flags: 0x12,
+            window: 4096,
+            urgent_pointer: 7,
+        };
+        for length in 0..=64 {
+            let mut storage = [0xa5; 64];
+            let result = fields.encode(&mut storage[..length]);
+            if (20..=60).contains(&length) && length.is_multiple_of(4) {
+                assert!(result.is_ok());
+                let view = TcpSegmentRef::parse(&storage[..length]).unwrap();
+                assert_eq!(view.source_port(), 1234);
+                assert_eq!(view.destination_port(), 443);
+                assert_eq!(view.sequence(), u32::MAX);
+                assert_eq!(view.acknowledgment(), 42);
+                assert_eq!(view.flags(), 0x12);
+                assert_eq!(view.window(), 4096);
+                assert_eq!(view.checksum(), 0);
+                assert_eq!(&storage[18..20], &[0, 7]);
+                assert_eq!(&storage[20..], &[0xa5; 44]);
+            } else {
+                assert_eq!(result, Err(SegmentError::HeaderLength));
+                assert_eq!(storage, [0xa5; 64]);
+            }
+        }
+    }
 
     #[test]
     fn retransmission_timer_preserves_oldest_deadline_and_backs_off() {
