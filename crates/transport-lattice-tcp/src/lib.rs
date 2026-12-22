@@ -419,6 +419,87 @@ pub mod receiver {
     }
 }
 
+/// Out-of-order receive metadata for caller-owned sequence-indexed storage.
+pub mod reorder {
+    use super::{scoreboard::Scoreboard, SackBlock, Sequence};
+
+    /// Tracks committed receive ranges within a bounded sequence window.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Reorder<const N: usize> {
+        base: Sequence,
+        ranges: Scoreboard<N>,
+    }
+
+    impl<const N: usize> Reorder<N> {
+        /// Creates empty metadata at the next expected sequence.
+        pub const fn new(base: Sequence) -> Self {
+            Self {
+                base,
+                ranges: Scoreboard::new(base),
+            }
+        }
+
+        /// Records a range after the caller has successfully stored its bytes.
+        /// Overlapping bytes must be preserved by the storage provider.
+        pub fn record(&mut self, block: SackBlock, window: u32) -> bool {
+            self.ranges.insert(block, window)
+        }
+
+        /// Returns the cumulative ACK without consuming metadata.
+        pub fn acknowledgment(&self) -> Sequence {
+            self.base.advance(self.ranges.contiguous())
+        }
+
+        /// Returns the stored ranges for SACK selection by the caller.
+        pub fn blocks(&self) -> impl ExactSizeIterator<Item = SackBlock> + '_ {
+            self.ranges.blocks()
+        }
+
+        /// Removes the contiguous prefix after delivery to the application.
+        pub fn drain(&mut self, window: u32) -> u32 {
+            let length = self.ranges.contiguous();
+            let next = self.base.advance(length);
+            if !self.ranges.advance(next, window) {
+                return 0;
+            }
+            self.base = next;
+            length
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn gap_closure_across_wrap() {
+            let base = Sequence(u32::MAX - 3);
+            let mut queue = Reorder::<2>::new(base);
+            let block = |a, b| SackBlock {
+                left: base.advance(a),
+                right: base.advance(b),
+            };
+            assert!(queue.record(block(4, 8), 16));
+            assert_eq!(queue.acknowledgment(), base);
+            assert_eq!(queue.blocks().next(), Some(block(4, 8)));
+            assert!(queue.record(block(0, 4), 16));
+            assert_eq!(queue.acknowledgment(), base.advance(8));
+            assert_eq!(queue.drain(16), 8);
+            assert_eq!(queue.blocks().len(), 0);
+            assert_eq!(queue.acknowledgment(), base.advance(8));
+        }
+
+        #[test]
+        fn capacity_failure_preserves_metadata() {
+            let mut queue = Reorder::<1>::new(Sequence(10));
+            assert!(queue.record(SackBlock { left: Sequence(12), right: Sequence(14) }, 10));
+            let original = queue;
+            assert!(!queue.record(SackBlock { left: Sequence(16), right: Sequence(18) }, 10));
+            assert_eq!(queue, original);
+        }
+    }
+}
+
 /// TCP connection lifecycle, independent of packet storage and I/O.
 pub mod lifecycle {
     /// TCP connection state.
@@ -729,6 +810,23 @@ pub mod scoreboard {
             self.ranges[first] = merged;
             self.used = self.used - (last - first) + 1;
             true
+        }
+
+        /// Iterates over merged ranges in ascending sequence order.
+        pub fn blocks(&self) -> impl ExactSizeIterator<Item = SackBlock> + '_ {
+            self.ranges[..self.used].iter().map(|&(start, end)| SackBlock {
+                left: self.base.advance(start),
+                right: self.base.advance(end),
+            })
+        }
+
+        /// Returns the length of the contiguous prefix.
+        pub fn contiguous(&self) -> u32 {
+            if self.used != 0 && self.ranges[0].0 == 0 {
+                self.ranges[0].1
+            } else {
+                0
+            }
         }
 
         /// Advances the cumulative ACK, trimming or removing acknowledged ranges.
