@@ -166,8 +166,9 @@ transport backends do not introduce a runtime or detached I/O threads.
 ## Executable Transport workspace boundaries
 
 The nine-crate workspace is checked by [scripts/check_architecture.py](scripts/check_architecture.py).
-Model, TCP and UDP have no dependencies. Platform depends on Async Lattice
-contracts; the shared native backend uses Platform, the matching target
+Model depends on the canonical IP Lattice model. TCP and UDP depend on
+both the IP and Transport models, but not on runtime or native backends.
+Platform depends only on Async Lattice contracts, not on either model; the shared native backend uses Platform, the matching target
 Async features and Unix libc where required. OS entry points depend on the
 shared native backend only on their own targets. The facade uses the model,
 wire codecs and provider contracts, selecting native adapters explicitly.
