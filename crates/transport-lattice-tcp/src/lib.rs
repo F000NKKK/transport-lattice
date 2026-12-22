@@ -316,6 +316,109 @@ impl RetransmissionTimer {
     }
 }
 
+/// Contiguous receive engine with caller-owned payload storage.
+pub mod receiver {
+    use super::{ReceiveWindow, Sequence};
+
+    /// Tracks accepted bytes and application consumption independently of I/O.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Receiver {
+        window: ReceiveWindow,
+        buffered: u32,
+    }
+
+    impl Receiver {
+        /// Creates a receiver with a fixed storage capacity.
+        pub const fn new(next: Sequence, capacity: u32) -> Option<Self> {
+            match ReceiveWindow::new(next, capacity) {
+                Some(window) => Some(Self { window, buffered: 0 }),
+                None => None,
+            }
+        }
+
+        /// Current cumulative acknowledgment.
+        pub const fn next(&self) -> Sequence {
+            self.window.next()
+        }
+
+        /// Available storage capacity.
+        pub const fn available(&self) -> u32 {
+            self.window.available()
+        }
+
+        /// Bytes accepted but not yet released by the application.
+        pub const fn buffered(&self) -> u32 {
+            self.buffered
+        }
+
+        /// Returns the novel contiguous portion of a segment without copying.
+        /// Duplicate prefixes are skipped; gaps and ambiguous spans are rejected.
+        /// Call commit only after storing the returned bytes successfully.
+        pub fn plan<'a>(&self, start: Sequence, payload: &'a [u8]) -> Option<&'a [u8]> {
+            let length = u32::try_from(payload.len()).ok()?;
+            if length >= 0x8000_0000 {
+                return None;
+            }
+            let skip = start.distance_to(self.next());
+            if skip > length {
+                return None;
+            }
+            let count = (length - skip).min(self.available());
+            Some(&payload[skip as usize..(skip + count) as usize])
+        }
+
+        /// Commits contiguous bytes after successful storage.
+        pub fn commit(&mut self, start: Sequence, length: u32) -> bool {
+            if !self.window.consume(start, length) {
+                return false;
+            }
+            self.buffered += length;
+            true
+        }
+
+        /// Releases only bytes previously committed to application storage.
+        pub fn release(&mut self, length: u32) -> bool {
+            if length > self.buffered || !self.window.release(length) {
+                return false;
+            }
+            self.buffered -= length;
+            true
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn trims_duplicate_prefix_across_wrap_without_copying() {
+            let mut receiver = Receiver::new(Sequence(0), 3).unwrap();
+            let bytes = [1, 2, 3, 4, 5, 6];
+            let accepted = receiver.plan(Sequence(u32::MAX - 1), &bytes).unwrap();
+            assert_eq!(accepted, &[3, 4, 5]);
+            assert_eq!(accepted.as_ptr(), bytes[2..].as_ptr());
+            assert!(receiver.commit(Sequence(0), 3));
+            assert_eq!(receiver.next(), Sequence(3));
+            assert_eq!(receiver.available(), 0);
+            assert!(!receiver.release(4));
+            assert!(receiver.release(2));
+            assert_eq!(receiver.buffered(), 1);
+            assert_eq!(receiver.available(), 2);
+        }
+
+        #[test]
+        fn rejects_gaps_and_failed_commits_without_mutation() {
+            let mut receiver = Receiver::new(Sequence(10), 4).unwrap();
+            let original = receiver;
+            assert_eq!(receiver.plan(Sequence(11), &[1, 2]), None);
+            assert!(!receiver.commit(Sequence(11), 2));
+            assert!(!receiver.commit(Sequence(10), 5));
+            assert!(!receiver.release(1));
+            assert_eq!(receiver, original);
+        }
+    }
+}
+
 /// TCP connection lifecycle, independent of packet storage and I/O.
 pub mod lifecycle {
     /// TCP connection state.
