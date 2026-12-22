@@ -316,6 +316,149 @@ impl RetransmissionTimer {
     }
 }
 
+/// TCP connection lifecycle, independent of packet storage and I/O.
+pub mod lifecycle {
+    /// TCP connection state.
+    #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+    pub enum State {
+        /// No connection.
+        #[default]
+        Closed,
+        /// Awaiting an incoming SYN.
+        Listen,
+        /// Active open awaiting peer SYN.
+        SynSent,
+        /// Awaiting acknowledgment of local SYN.
+        SynReceived,
+        /// Bidirectional data transfer.
+        Established,
+        /// Local FIN sent but not acknowledged.
+        FinWait1,
+        /// Local FIN acknowledged, awaiting peer FIN.
+        FinWait2,
+        /// Peer FIN received, local side still open.
+        CloseWait,
+        /// Both FINs exchanged, local FIN not acknowledged.
+        Closing,
+        /// Passive close awaiting acknowledgment of local FIN.
+        LastAck,
+        /// Waiting for the time-wait interval to expire.
+        TimeWait,
+    }
+
+    /// Validated lifecycle event, not a raw incoming packet.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Event {
+        /// Begin active open.
+        Connect,
+        /// Begin passive open.
+        Listen,
+        /// Accept a peer SYN without acknowledgment of our SYN.
+        Syn,
+        /// Accept a peer SYN acknowledging our SYN.
+        SynAck,
+        /// Acknowledge our outstanding SYN or FIN.
+        ControlAck,
+        /// Accept an in-order peer FIN.
+        Fin,
+        /// Accept a peer FIN that also acknowledges our FIN.
+        FinAck,
+        /// Application requests orderly close.
+        Close,
+        /// Abort or accept a validated reset.
+        Abort,
+        /// Expire the time-wait interval.
+        TimeWaitExpired,
+    }
+
+    /// Control action requested by a lifecycle transition.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Action {
+        /// No control segment required.
+        None,
+        /// Send SYN.
+        Syn,
+        /// Send SYN with ACK.
+        SynAck,
+        /// Send ACK.
+        Ack,
+        /// Send FIN with ACK.
+        FinAck,
+    }
+
+    impl State {
+        /// Applies a validated event; unsupported transitions leave state unchanged.
+        /// Packet acceptability, sequence accounting and timers belong to the caller.
+        pub fn transition(&mut self, event: Event) -> Option<Action> {
+            use Action as A;
+            use Event as E;
+            use State as S;
+            let (next, action) = match (*self, event) {
+                (_, E::Abort) => (S::Closed, A::None),
+                (S::Closed, E::Connect) => (S::SynSent, A::Syn),
+                (S::Closed, E::Listen) => (S::Listen, A::None),
+                (S::Listen, E::Syn) => (S::SynReceived, A::SynAck),
+                (S::Listen | S::SynSent, E::Close) => (S::Closed, A::None),
+                (S::SynSent, E::Syn) => (S::SynReceived, A::SynAck),
+                (S::SynSent, E::SynAck) => (S::Established, A::Ack),
+                (S::SynReceived, E::ControlAck) => (S::Established, A::None),
+                (S::SynReceived | S::Established, E::Close) => (S::FinWait1, A::FinAck),
+                (S::Established, E::Fin) => (S::CloseWait, A::Ack),
+                (S::CloseWait, E::Close) => (S::LastAck, A::FinAck),
+                (S::FinWait1, E::ControlAck) => (S::FinWait2, A::None),
+                (S::FinWait1, E::Fin) => (S::Closing, A::Ack),
+                (S::FinWait1, E::FinAck) | (S::FinWait2, E::Fin | E::FinAck) => {
+                    (S::TimeWait, A::Ack)
+                }
+                (S::Closing, E::ControlAck) => (S::TimeWait, A::None),
+                (S::LastAck, E::ControlAck) => (S::Closed, A::None),
+                (S::TimeWait, E::Fin | E::FinAck) => (S::TimeWait, A::Ack),
+                (S::TimeWait, E::TimeWaitExpired) => (S::Closed, A::None),
+                _ => return None,
+            };
+            *self = next;
+            Some(action)
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn active_open_and_simultaneous_close() {
+            let mut state = State::Closed;
+            assert_eq!(state.transition(Event::Connect), Some(Action::Syn));
+            assert_eq!(state.transition(Event::SynAck), Some(Action::Ack));
+            assert_eq!(state, State::Established);
+            assert_eq!(state.transition(Event::Close), Some(Action::FinAck));
+            assert_eq!(state.transition(Event::Fin), Some(Action::Ack));
+            assert_eq!(state, State::Closing);
+            assert_eq!(state.transition(Event::ControlAck), Some(Action::None));
+            assert_eq!(state, State::TimeWait);
+            assert_eq!(state.transition(Event::Fin), Some(Action::Ack));
+            assert_eq!(state.transition(Event::TimeWaitExpired), Some(Action::None));
+            assert_eq!(state, State::Closed);
+        }
+
+        #[test]
+        fn passive_open_and_close() {
+            let mut state = State::Closed;
+            assert_eq!(state.transition(Event::Listen), Some(Action::None));
+            assert_eq!(state.transition(Event::Syn), Some(Action::SynAck));
+            assert_eq!(state.transition(Event::ControlAck), Some(Action::None));
+            assert_eq!(state.transition(Event::Fin), Some(Action::Ack));
+            assert_eq!(state, State::CloseWait);
+            assert_eq!(state.transition(Event::Close), Some(Action::FinAck));
+            assert_eq!(state, State::LastAck);
+            assert_eq!(state.transition(Event::ControlAck), Some(Action::None));
+            assert_eq!(state, State::Closed);
+            assert_eq!(state.transition(Event::Fin), None);
+            assert_eq!(state, State::Closed);
+        }
+    }
+}
+
 /// Fixed TCP header length.
 pub const MIN_HEADER_LEN: usize = 20;
 
