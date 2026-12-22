@@ -1,0 +1,13 @@
+[package]
+name = "transport-udp-comparison"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+transport-lattice-udp = { path = "../../crates/transport-lattice-udp" }
+ip-lattice-model = "=0.1.0"
+smoltcp = { version = "0.12", default-features = false, features = ["std", "medium-ip", "proto-ipv4", "socket-udp"] }
+etherparse = "0.19"
