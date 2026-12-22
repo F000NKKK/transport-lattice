@@ -469,6 +469,59 @@ pub mod reorder {
             self.queue.blocks()
         }
 
+        /// Plans a clipped receive range and visits only previously unstored bytes.
+        /// The returned range can be committed after all writes succeed.
+        /// A rejected range never invokes the callback.
+        pub fn plan<'a>(
+            &self,
+            start: Sequence,
+            payload: &'a [u8],
+            mut visit: impl FnMut(Sequence, &'a [u8]),
+        ) -> Option<SackBlock> {
+            let length = u32::try_from(payload.len()).ok()?;
+            if length == 0 || length >= 0x8000_0000 {
+                return None;
+            }
+            let base = self.next();
+            let offset = base.distance_to(start);
+            let (left, skip) = if offset < 0x8000_0000 {
+                (offset, 0)
+            } else {
+                (0, start.distance_to(base))
+            };
+            if skip >= length || left >= self.window() {
+                return None;
+            }
+            let right = left + (length - skip).min(self.window() - left);
+            let block = SackBlock {
+                left: base.advance(left),
+                right: base.advance(right),
+            };
+            let mut trial = self.queue;
+            if !trial.record(block, self.window()) {
+                return None;
+            }
+            let mut cursor = left;
+            for stored in self.blocks() {
+                let a = base.distance_to(stored.left);
+                let b = base.distance_to(stored.right);
+                if b <= cursor {
+                    continue;
+                }
+                if a >= right {
+                    break;
+                }
+                if a > cursor {
+                    visit(base.advance(cursor), &payload[(skip + cursor - left) as usize..(skip + a - left) as usize]);
+                }
+                cursor = cursor.max(b).min(right);
+            }
+            if cursor < right {
+                visit(base.advance(cursor), &payload[(skip + cursor - left) as usize..(skip + right - left) as usize]);
+            }
+            Some(block)
+        }
+
         /// Commits a range already stored by the caller, preserving existing bytes.
         /// Returns newly contiguous bytes. Invalid ranges leave state unchanged.
         pub fn commit(&mut self, block: SackBlock) -> Option<u32> {
@@ -538,6 +591,32 @@ pub mod reorder {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn plan_visits_only_novel_bytes() {
+            let mut queue = ReceiveQueue::<2>::new(Sequence(100), 8).unwrap();
+            assert_eq!(queue.commit(SackBlock { left: Sequence(102), right: Sequence(104) }), Some(0));
+            let payload = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+            let mut calls = 0;
+            let block = queue.plan(Sequence(98), &payload, |seq, bytes| {
+                match calls {
+                    0 => {
+                        assert_eq!(seq, Sequence(100));
+                        assert_eq!(bytes, &payload[2..4]);
+                        assert_eq!(bytes.as_ptr(), payload[2..].as_ptr());
+                    }
+                    1 => {
+                        assert_eq!(seq, Sequence(104));
+                        assert_eq!(bytes, &payload[6..]);
+                    }
+                    _ => panic!("unexpected write"),
+                }
+                calls += 1;
+            }).unwrap();
+            assert_eq!(calls, 2);
+            assert_eq!(queue.commit(block), Some(8));
+            assert_eq!(queue.free(), 0);
+        }
 
         #[test]
         fn queue_accounts_for_overlap_and_gap_closure() {
