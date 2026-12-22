@@ -46,12 +46,60 @@ pub enum TcpOption<'a> {
     },
 }
 
+/// Decoded standard TCP option, borrowing variable-length data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecodedOption<'a> {
+    /// End of option list.
+    End,
+    /// Single-byte padding.
+    NoOperation,
+    /// Maximum segment size.
+    MaximumSegmentSize(u16),
+    /// Advertised window scale (raw wire value).
+    WindowScale(u8),
+    /// Selective acknowledgment permitted.
+    SackPermitted,
+    /// Selective acknowledgment blocks in wire order.
+    Sack(&'a [u8]),
+    /// Timestamp value and echoed timestamp.
+    Timestamp(u32, u32),
+    /// Unrecognized option, preserved without copying.
+    Unknown(TcpOption<'a>),
+}
+
+impl<'a> TcpOption<'a> {
+    /// Decodes known option layouts. Negotiation and state validation are separate.
+    pub fn decode(self) -> Result<DecodedOption<'a>, OptionError> {
+        let decoded = match self {
+            Self::End => DecodedOption::End,
+            Self::NoOperation => DecodedOption::NoOperation,
+            Self::Data { kind: 2, data: [a, b] } => {
+                DecodedOption::MaximumSegmentSize(u16::from_be_bytes([*a, *b]))
+            }
+            Self::Data { kind: 3, data: [scale] } => DecodedOption::WindowScale(*scale),
+            Self::Data { kind: 4, data: [] } => DecodedOption::SackPermitted,
+            Self::Data { kind: 5, data }
+                if !data.is_empty() && data.len().is_multiple_of(8) =>
+            {
+                DecodedOption::Sack(data)
+            }
+            Self::Data { kind: 8, data: [a, b, c, d, e, f, g, h] } => DecodedOption::Timestamp(
+                u32::from_be_bytes([*a, *b, *c, *d]),
+                u32::from_be_bytes([*e, *f, *g, *h]),
+            ),
+            Self::Data { kind: 2 | 3 | 4 | 5 | 8, .. } => return Err(OptionError::Length),
+            other => DecodedOption::Unknown(other),
+        };
+        Ok(decoded)
+    }
+}
+
 /// Malformed TCP option encoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OptionError {
     /// Missing length or incomplete option data.
     Truncated,
-    /// Length is smaller than the kind and length fields.
+    /// Length is invalid for the option encoding.
     Length,
 }
 
@@ -310,6 +358,29 @@ mod tests {
         );
         assert_eq!(options.next(), Some(Ok(TcpOption::End)));
         assert_eq!(options.next(), None);
+    }
+
+    #[test]
+    fn decodes_standard_option_layouts() {
+        for (kind, data, expected) in [
+            (2, &[5, 180][..], DecodedOption::MaximumSegmentSize(1460)),
+            (3, &[7][..], DecodedOption::WindowScale(7)),
+            (4, &[][..], DecodedOption::SackPermitted),
+            (8, &[0, 0, 0, 1, 0, 0, 0, 2][..], DecodedOption::Timestamp(1, 2)),
+        ] {
+            assert_eq!(TcpOption::Data { kind, data }.decode(), Ok(expected));
+        }
+        let data = [0; 8];
+        assert_eq!(
+            TcpOption::Data { kind: 5, data: &data }.decode(),
+            Ok(DecodedOption::Sack(&data))
+        );
+        for kind in [2, 3, 4, 5, 8] {
+            assert_eq!(
+                TcpOption::Data { kind, data: &[0; 3] }.decode(),
+                Err(OptionError::Length)
+            );
+        }
     }
 
     #[test]
