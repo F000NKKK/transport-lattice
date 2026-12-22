@@ -1280,6 +1280,34 @@ pub mod congestion {
         }
 
         #[test]
+        fn idle_duplicate_acks_do_not_trigger_recovery() {
+            let mut reno = Reno::new(1000).unwrap();
+            let original = reno;
+            for _ in 0..10 {
+                assert!(!reno.duplicate_ack(0));
+            }
+            assert_eq!(reno, original);
+            assert!(!reno.duplicate_ack(4000));
+            assert!(!reno.duplicate_ack(4000));
+            assert!(reno.duplicate_ack(4000));
+            assert_eq!(reno.threshold(), 2000);
+            assert_eq!(reno.available(4000, 1000), 0);
+        }
+
+        #[test]
+        fn timeout_resets_duplicate_ack_history() {
+            let mut reno = Reno::new(1000).unwrap();
+            assert!(!reno.duplicate_ack(8000));
+            assert!(!reno.duplicate_ack(8000));
+            reno.timeout(8000);
+            assert_eq!(reno.window(), 1000);
+            assert!(!reno.duplicate_ack(1000));
+            assert!(!reno.duplicate_ack(1000));
+            assert!(reno.duplicate_ack(1000));
+            assert_eq!(reno.threshold(), 2000);
+        }
+
+        #[test]
         fn timeout_then_additive_increase() {
             let mut reno = Reno::new(1000).unwrap();
             reno.timeout(8000);
