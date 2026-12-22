@@ -1428,6 +1428,31 @@ pub mod connection {
             })
         }
 
+        /// Applies a cumulative acknowledgment to the send sequence space.
+        pub fn acknowledge(&mut self, ack: Sequence, now: u64) -> Option<(u32, Option<u32>)> {
+            self.sender.acknowledge(ack, now)
+        }
+
+        /// Records a transmission after the external provider accepts its payload.
+        pub fn sent(&mut self, length: u32, now: u64) -> Option<Sequence> {
+            self.sender.sent(length, now)
+        }
+
+        /// Returns the current allowance for new data.
+        pub fn send_allowance(&self) -> u32 {
+            self.sender.available()
+        }
+
+        /// Returns the next retransmission deadline.
+        pub fn deadline(&self) -> Option<u64> {
+            self.sender.deadline()
+        }
+
+        /// Polls retransmission recovery without accessing a system clock.
+        pub fn poll_timeout(&mut self, now: u64) -> Option<(Sequence, u32)> {
+            self.sender.poll_timeout(now)
+        }
+
         /// Accesses sender accounting and transmission scheduling.
         pub fn sender(&mut self) -> &mut Sender<TX> {
             &mut self.sender
@@ -1478,6 +1503,25 @@ pub mod connection {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn bidirectional_sequence_spaces_are_independent() {
+            let mut connection =
+                Connection::<2, 2>::established(Sequence(10), Sequence(100), 4096, 8, 1000)
+                    .unwrap();
+            assert_eq!(connection.sent(1000, 10), Some(Sequence(10)));
+            assert_eq!(connection.deadline(), Some(1010));
+            assert_eq!(
+                connection.receive(Sequence(100), &[1, 2], |_, _| true),
+                Some(2)
+            );
+            assert_eq!(connection.acknowledgment(), Sequence(102));
+            assert_eq!(connection.poll_timeout(1009), None);
+            assert_eq!(connection.poll_timeout(1010), Some((Sequence(10), 1000)));
+            assert_eq!(connection.acknowledge(Sequence(1010), 1020), Some((1000, None)));
+            assert_eq!(connection.deadline(), None);
+            assert_eq!(connection.acknowledgment(), Sequence(102));
+        }
 
         #[test]
         fn failed_storage_does_not_acknowledge_data() {
