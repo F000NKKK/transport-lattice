@@ -497,8 +497,7 @@ pub mod reorder {
                 left: base.advance(left),
                 right: base.advance(right),
             };
-            let mut trial = self.queue;
-            if !trial.record(block, self.window()) {
+            if !self.queue.ranges.can_insert(block, self.window()) {
                 return None;
             }
             let mut cursor = left;
@@ -954,6 +953,20 @@ pub mod scoreboard {
             Self { base, ranges: [(0, 0); N], used: 0 }
         }
 
+        /// Checks whether a block can be inserted without changing metadata.
+        pub fn can_insert(&self, block: SackBlock, outstanding: u32) -> bool {
+            let start = self.base.distance_to(block.left);
+            let end = self.base.distance_to(block.right);
+            if outstanding >= 0x8000_0000 || start >= end || end > outstanding {
+                return false;
+            }
+            if self.used < N {
+                return true;
+            }
+            let first = self.ranges[..self.used].partition_point(|r| r.1 < start);
+            first < self.used && self.ranges[first].0 <= end
+        }
+
         /// Records a SACK block entirely within outstanding sequence space.
         /// Invalid blocks and exhausted capacity leave the scoreboard unchanged.
         pub fn insert(&mut self, block: SackBlock, outstanding: u32) -> bool {
@@ -1084,6 +1097,29 @@ pub mod scoreboard {
             );
             assert!(board.advance(base.advance(16), 31));
             assert_eq!(board.blocks().len(), 0);
+        }
+
+        #[test]
+        fn admission_matches_insertion_at_every_small_window_range() {
+            let base = Sequence(u32::MAX - 3);
+            let mut board = Scoreboard::<2>::new(base);
+            let block = |a, b| SackBlock {
+                left: base.advance(a),
+                right: base.advance(b),
+            };
+            for initial in [block(2, 4), block(8, 10)] {
+                assert!(board.insert(initial, 16));
+                for start in 0..=17 {
+                    for end in 0..=17 {
+                        let candidate = block(start, end);
+                        let mut trial = board;
+                        assert_eq!(
+                            board.can_insert(candidate, 16),
+                            trial.insert(candidate, 16)
+                        );
+                    }
+                }
+            }
         }
 
         #[test]
