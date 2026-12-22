@@ -143,6 +143,74 @@ impl SendWindow {
     }
 }
 
+/// Receive sequence-space accounting for contiguous data.
+/// Buffer ownership and out-of-order storage are managed separately.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReceiveWindow {
+    next: Sequence,
+    available: u32,
+}
+
+impl ReceiveWindow {
+    /// Creates a receive window with a capacity shorter than half the sequence space.
+    pub const fn new(next: Sequence, capacity: u32) -> Option<Self> {
+        if capacity >= 0x8000_0000 {
+            return None;
+        }
+        Some(Self {
+            next,
+            available: capacity,
+        })
+    }
+
+    /// Next expected sequence number.
+    pub const fn next(&self) -> Sequence {
+        self.next
+    }
+
+    /// Remaining receive capacity.
+    pub const fn available(&self) -> u32 {
+        self.available
+    }
+
+    /// Tests segment acceptability using the TCP endpoint rules.
+    /// Length includes SYN and FIN when present.
+    pub const fn accepts(&self, start: Sequence, length: u32) -> bool {
+        if length >= 0x8000_0000 {
+            return false;
+        }
+        if self.available == 0 {
+            return length == 0 && start.0 == self.next.0;
+        }
+        start.in_window(self.next, self.available)
+            || (length != 0
+                && start.advance(length - 1).in_window(self.next, self.available))
+    }
+
+    /// Consumes contiguous sequence space without exceeding available capacity.
+    pub fn consume(&mut self, start: Sequence, length: u32) -> bool {
+        if start != self.next || length > self.available {
+            return false;
+        }
+        self.next = self.next.advance(length);
+        self.available -= length;
+        true
+    }
+
+    /// Restores capacity after the application releases receive storage.
+    /// Rejects overflow and ambiguous window sizes without modifying state.
+    pub fn release(&mut self, length: u32) -> bool {
+        let Some(available) = self.available.checked_add(length) else {
+            return false;
+        };
+        if available >= 0x8000_0000 {
+            return false;
+        }
+        self.available = available;
+        true
+    }
+}
+
 /// Fixed TCP header length.
 pub const MIN_HEADER_LEN: usize = 20;
 
@@ -469,6 +537,28 @@ impl<B: AsRef<[u8]>> TcpSegment<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn receive_window_wrap_and_zero_window_rules() {
+        let start = Sequence(u32::MAX - 1);
+        let mut window = ReceiveWindow::new(start, 4).unwrap();
+        assert!(window.accepts(start, 0));
+        assert!(window.accepts(Sequence(1), 1));
+        assert!(!window.accepts(Sequence(2), 0));
+        assert!(window.accepts(Sequence(u32::MAX - 2), 2));
+        assert!(!window.consume(Sequence(0), 1));
+        assert!(!window.consume(start, 5));
+        assert!(window.consume(start, 4));
+        assert_eq!(window.next(), Sequence(2));
+        assert_eq!(window.available(), 0);
+        assert!(window.accepts(Sequence(2), 0));
+        assert!(!window.accepts(Sequence(2), 1));
+        assert!(!window.accepts(Sequence(1), 0));
+        assert!(!window.release(u32::MAX));
+        assert!(window.release(4));
+        assert_eq!(window.available(), 4);
+        assert!(ReceiveWindow::new(start, 0x8000_0000).is_none());
+    }
 
     #[test]
     fn send_window_handles_wrap_shrink_and_invalid_ack() {
