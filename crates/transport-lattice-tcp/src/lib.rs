@@ -211,6 +211,65 @@ impl ReceiveWindow {
     }
 }
 
+/// Integer RTT estimator following RFC 6298 smoothing and timeout backoff.
+/// All times are expressed in milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RttEstimator {
+    smoothed: Option<u32>,
+    variation: u32,
+    timeout: u32,
+}
+
+impl Default for RttEstimator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RttEstimator {
+    /// Creates an estimator with the initial one-second retransmission timeout.
+    pub const fn new() -> Self {
+        Self {
+            smoothed: None,
+            variation: 0,
+            timeout: 1000,
+        }
+    }
+
+    /// Smoothed round-trip time, if a sample has been recorded.
+    pub const fn smoothed(&self) -> Option<u32> {
+        self.smoothed
+    }
+
+    /// Current retransmission timeout in milliseconds.
+    pub const fn timeout(&self) -> u32 {
+        self.timeout
+    }
+
+    /// Records an unambiguous RTT sample.
+    /// The caller must exclude ambiguous retransmission samples (Karn's algorithm).
+    pub fn sample(&mut self, milliseconds: u32) {
+        let sample = milliseconds.max(1);
+        let smoothed = if let Some(previous) = self.smoothed {
+            let error = previous.abs_diff(sample);
+            self.variation = ((3 * u64::from(self.variation) + u64::from(error)) / 4) as u32;
+            ((7 * u64::from(previous) + u64::from(sample)) / 8) as u32
+        } else {
+            self.variation = sample / 2;
+            sample
+        };
+        self.smoothed = Some(smoothed);
+        self.timeout = smoothed
+            .saturating_add(self.variation.saturating_mul(4).max(1))
+            .clamp(1000, 60_000);
+    }
+
+    /// Doubles the timeout after expiry, capped at sixty seconds.
+    pub fn backoff(&mut self) {
+        self.timeout = self.timeout.saturating_mul(2).min(60_000);
+    }
+}
+
 /// Fixed TCP header length.
 pub const MIN_HEADER_LEN: usize = 20;
 
@@ -537,6 +596,30 @@ impl<B: AsRef<[u8]>> TcpSegment<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rtt_estimator_smooths_and_backs_off() {
+        let mut rtt = RttEstimator::new();
+        assert_eq!(rtt.timeout(), 1000);
+        assert_eq!(rtt.smoothed(), None);
+        rtt.sample(1000);
+        assert_eq!(rtt.smoothed(), Some(1000));
+        assert_eq!(rtt.timeout(), 3000);
+        rtt.sample(1400);
+        assert_eq!(rtt.smoothed(), Some(1050));
+        assert_eq!(rtt.timeout(), 2950);
+        rtt.backoff();
+        assert_eq!(rtt.timeout(), 5900);
+        for _ in 0..10 {
+            rtt.backoff();
+        }
+        assert_eq!(rtt.timeout(), 60_000);
+        rtt.sample(u32::MAX);
+        assert_eq!(rtt.timeout(), 60_000);
+        let mut fast = RttEstimator::new();
+        fast.sample(0);
+        assert_eq!(fast.timeout(), 1000);
+    }
 
     #[test]
     fn receive_window_wrap_and_zero_window_rules() {
