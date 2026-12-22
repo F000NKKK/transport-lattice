@@ -1412,6 +1412,7 @@ pub mod connection {
         sender: Sender<TX>,
         receiver: ReceiveQueue<RX>,
         ack: super::delayed_ack::DelayedAck,
+        persist: super::persist::PersistTimer,
     }
 
     impl<const TX: usize, const RX: usize> Connection<TX, RX> {
@@ -1427,6 +1428,7 @@ pub mod connection {
                 sender: Sender::new(send, peer_window, mss)?,
                 receiver: ReceiveQueue::new(receive, receive_capacity)?,
                 ack: super::delayed_ack::DelayedAck::new(40)?,
+                persist: super::persist::PersistTimer::default(),
             })
         }
 
@@ -1453,6 +1455,27 @@ pub mod connection {
         /// Polls retransmission recovery without accessing a system clock.
         pub fn poll_timeout(&mut self, now: u64) -> Option<(Sequence, u32)> {
             self.sender.poll_timeout(now)
+        }
+
+        /// Updates persist scheduling from the validated peer window and
+        /// the external provider's pending-data state.
+        pub fn observe_persist(&mut self, now: u64, closed: bool, pending: bool) {
+            self.persist.observe(now, closed, pending, self.sender.rto());
+        }
+
+        /// Returns the next zero-window probe deadline.
+        pub const fn persist_deadline(&self) -> Option<u64> {
+            self.persist.deadline()
+        }
+
+        /// Indicates whether the provider should transmit a zero-window probe.
+        pub fn probe_due(&self, now: u64) -> bool {
+            self.persist.due(now)
+        }
+
+        /// Advances probe scheduling only after successful transmission.
+        pub fn probe_transmitted(&mut self, now: u64) -> bool {
+            self.persist.transmitted(now)
         }
 
         /// Accesses sender accounting and transmission scheduling.
@@ -1542,6 +1565,25 @@ pub mod connection {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn persist_does_not_change_send_sequence_or_rto() {
+            let mut connection =
+                Connection::<2, 2>::established(Sequence(10), Sequence(100), 0, 8, 1000)
+                    .unwrap();
+            assert_eq!(connection.send_allowance(), 0);
+            connection.observe_persist(10, true, true);
+            assert_eq!(connection.persist_deadline(), Some(1010));
+            assert!(connection.probe_due(1010));
+            assert!(connection.probe_transmitted(1010));
+            assert_eq!(connection.persist_deadline(), Some(3010));
+            assert_eq!(connection.deadline(), None);
+            assert_eq!(connection.sender().rto(), 1000);
+            assert!(connection.sender().advertise(4096, 0));
+            connection.observe_persist(1020, false, true);
+            assert_eq!(connection.persist_deadline(), None);
+            assert_eq!(connection.sent(1000, 1020), Some(Sequence(10)));
+        }
 
         #[test]
         fn acknowledgment_policy_tracks_gap_closure() {
