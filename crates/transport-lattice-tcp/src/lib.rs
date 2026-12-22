@@ -1413,6 +1413,7 @@ pub mod connection {
         receiver: ReceiveQueue<RX>,
         ack: super::delayed_ack::DelayedAck,
         persist: super::persist::PersistTimer,
+        keepalive: Option<super::keepalive::Keepalive>,
     }
 
     impl<const TX: usize, const RX: usize> Connection<TX, RX> {
@@ -1429,6 +1430,7 @@ pub mod connection {
                 receiver: ReceiveQueue::new(receive, receive_capacity)?,
                 ack: super::delayed_ack::DelayedAck::new(40)?,
                 persist: super::persist::PersistTimer::default(),
+                keepalive: None,
             })
         }
 
@@ -1476,6 +1478,50 @@ pub mod connection {
         /// Advances probe scheduling only after successful transmission.
         pub fn probe_transmitted(&mut self, now: u64) -> bool {
             self.persist.transmitted(now)
+        }
+
+        /// Configures optional idle probing; None disables it.
+        pub fn set_keepalive(&mut self, policy: Option<super::keepalive::Keepalive>) {
+            self.keepalive = policy;
+        }
+
+        /// Records validated peer activity, including ACK-only segments.
+        pub fn peer_activity(&mut self, now: u64) {
+            if let Some(policy) = &mut self.keepalive {
+                policy.activity(now);
+            }
+        }
+
+        /// Polls optional idle probing independently of retransmission.
+        pub fn poll_keepalive(&self, now: u64) -> super::keepalive::Action {
+            if self.deadline().is_some() || self.persist_deadline().is_some() {
+                return super::keepalive::Action::Wait;
+            }
+            self.keepalive.as_ref().map_or(super::keepalive::Action::Wait, |policy| policy.poll(now))
+        }
+
+        /// Counts a successfully transmitted keepalive probe.
+        pub fn keepalive_transmitted(&mut self, now: u64) -> bool {
+            if self.poll_keepalive(now) != super::keepalive::Action::Probe {
+                return false;
+            }
+            self.keepalive.as_mut().is_some_and(|policy| policy.transmitted(now))
+        }
+
+        /// Returns the earliest scheduled deadline among enabled timers.
+        /// Immediate ACK requests are queried separately with ack_due.
+        pub fn next_deadline(&self) -> Option<u64> {
+            let retransmission = self.deadline();
+            let persist = self.persist_deadline();
+            let idle = if retransmission.is_none() && persist.is_none() {
+                self.keepalive.as_ref().map(super::keepalive::Keepalive::deadline)
+            } else {
+                None
+            };
+            [retransmission, persist, self.ack_deadline(), idle]
+                .into_iter()
+                .flatten()
+                .min()
         }
 
         /// Accesses sender accounting and transmission scheduling.
@@ -1565,6 +1611,29 @@ pub mod connection {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn idle_probes_yield_to_active_transmission() {
+            use super::super::keepalive::{Action, Keepalive};
+
+            let mut connection =
+                Connection::<2, 2>::established(Sequence(10), Sequence(100), 4096, 8, 1000)
+                    .unwrap();
+            connection.set_keepalive(Keepalive::new(0, 100, 20, 2));
+            assert_eq!(connection.next_deadline(), Some(100));
+            assert_eq!(connection.poll_keepalive(100), Action::Probe);
+            assert_eq!(connection.sent(1000, 100), Some(Sequence(10)));
+            assert_eq!(connection.poll_keepalive(101), Action::Wait);
+            assert_eq!(connection.next_deadline(), Some(1100));
+            assert!(!connection.keepalive_transmitted(101));
+            assert!(connection.acknowledge(Sequence(1010), 110).is_some());
+            connection.peer_activity(110);
+            assert_eq!(connection.next_deadline(), Some(210));
+            assert!(connection.keepalive_transmitted(210));
+            assert_eq!(connection.next_deadline(), Some(230));
+            connection.set_keepalive(None);
+            assert_eq!(connection.next_deadline(), None);
+        }
 
         #[test]
         fn persist_does_not_change_send_sequence_or_rto() {
