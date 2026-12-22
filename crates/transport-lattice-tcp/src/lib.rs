@@ -7,6 +7,38 @@ use transport_lattice_model::checksum::{
     checksum, checksum_segments_with_zeroed_field, ipv4_seed, ipv6_seed,
 };
 
+/// TCP sequence number with modulo-2^32 arithmetic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Sequence(pub u32);
+
+impl Sequence {
+    /// Advances by a number of sequence-space bytes.
+    pub const fn advance(self, count: u32) -> Self {
+        Self(self.0.wrapping_add(count))
+    }
+
+    /// Forward modular distance from this number to another.
+    pub const fn distance_to(self, other: Self) -> u32 {
+        other.0.wrapping_sub(self.0)
+    }
+
+    /// Serial comparison; exactly half the sequence space is ambiguous.
+    pub fn serial_cmp(self, other: Self) -> Option<core::cmp::Ordering> {
+        let distance = self.distance_to(other);
+        match distance {
+            0 => Some(core::cmp::Ordering::Equal),
+            0x8000_0000 => None,
+            1..=0x7fff_ffff => Some(core::cmp::Ordering::Less),
+            _ => Some(core::cmp::Ordering::Greater),
+        }
+    }
+
+    /// Tests membership in a half-open forward window shorter than half the space.
+    pub const fn in_window(self, start: Self, length: u32) -> bool {
+        length < 0x8000_0000 && start.distance_to(self) < length
+    }
+}
+
 /// Fixed TCP header length.
 pub const MIN_HEADER_LEN: usize = 20;
 
@@ -333,6 +365,23 @@ impl<B: AsRef<[u8]>> TcpSegment<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sequence_arithmetic_wraps_without_total_order() {
+        use core::cmp::Ordering;
+        let start = Sequence(u32::MAX - 2);
+        let end = start.advance(5);
+        assert_eq!(end, Sequence(2));
+        assert_eq!(start.distance_to(end), 5);
+        assert_eq!(start.serial_cmp(end), Some(Ordering::Less));
+        assert_eq!(end.serial_cmp(start), Some(Ordering::Greater));
+        assert_eq!(start.serial_cmp(start), Some(Ordering::Equal));
+        assert_eq!(start.serial_cmp(start.advance(0x8000_0000)), None);
+        assert!(Sequence(0).in_window(start, 5));
+        assert!(!end.in_window(start, 5));
+        assert!(!start.in_window(start, 0));
+        assert!(!start.in_window(start, 0x8000_0000));
+    }
 
     #[test]
     fn options_borrow_data_and_stop_at_end() {
