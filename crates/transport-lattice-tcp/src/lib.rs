@@ -270,6 +270,52 @@ impl RttEstimator {
     }
 }
 
+/// Retransmission timer driven by caller-supplied monotonic milliseconds.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct RetransmissionTimer {
+    deadline: Option<u64>,
+}
+
+impl RetransmissionTimer {
+    /// Returns the current deadline, if armed.
+    pub const fn deadline(&self) -> Option<u64> {
+        self.deadline
+    }
+
+    /// Arms the timer only if it is not already running.
+    pub fn arm(&mut self, now: u64, rtt: &RttEstimator) {
+        if self.deadline.is_none() {
+            self.restart(now, rtt);
+        }
+    }
+
+    /// Restarts the timer after acknowledgment of new data.
+    pub fn restart(&mut self, now: u64, rtt: &RttEstimator) {
+        self.deadline = Some(now.saturating_add(u64::from(rtt.timeout())));
+    }
+
+    /// Disarms the timer when no data remains outstanding.
+    pub fn disarm(&mut self) {
+        self.deadline = None;
+    }
+
+    /// Reports whether the timer has expired.
+    pub fn expired(&self, now: u64) -> bool {
+        self.deadline.is_some_and(|deadline| now >= deadline)
+    }
+
+    /// Records a timeout and rearms after the caller schedules retransmission.
+    /// Returns false without changing either component if the timer is not due.
+    pub fn on_timeout(&mut self, now: u64, rtt: &mut RttEstimator) -> bool {
+        if !self.expired(now) {
+            return false;
+        }
+        rtt.backoff();
+        self.restart(now, rtt);
+        true
+    }
+}
+
 /// Fixed TCP header length.
 pub const MIN_HEADER_LEN: usize = 20;
 
@@ -596,6 +642,28 @@ impl<B: AsRef<[u8]>> TcpSegment<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retransmission_timer_preserves_oldest_deadline_and_backs_off() {
+        let mut rtt = RttEstimator::new();
+        let mut timer = RetransmissionTimer::default();
+        assert!(!timer.expired(1000));
+        timer.arm(100, &rtt);
+        timer.arm(500, &rtt);
+        assert_eq!(timer.deadline(), Some(1100));
+        assert!(!timer.on_timeout(1099, &mut rtt));
+        assert_eq!(rtt.timeout(), 1000);
+        assert!(timer.on_timeout(1100, &mut rtt));
+        assert_eq!(timer.deadline(), Some(3100));
+        assert_eq!(rtt.timeout(), 2000);
+        timer.restart(1200, &rtt);
+        assert_eq!(timer.deadline(), Some(3200));
+        timer.disarm();
+        assert!(!timer.on_timeout(5000, &mut rtt));
+        assert_eq!(timer.deadline(), None);
+        timer.arm(u64::MAX - 1, &rtt);
+        assert_eq!(timer.deadline(), Some(u64::MAX));
+    }
 
     #[test]
     fn rtt_estimator_smooths_and_backs_off() {
