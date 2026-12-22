@@ -701,6 +701,110 @@ pub mod scoreboard {
     }
 }
 
+/// Byte-counted congestion window primitives for a Reno-style sender.
+pub mod congestion {
+    /// Congestion window and slow-start threshold, measured in bytes.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Reno {
+        mss: u32,
+        window: u32,
+        threshold: u32,
+        credit: u32,
+    }
+
+    impl Reno {
+        /// Creates a controller with the RFC 6928 initial window.
+        pub fn new(mss: u16) -> Option<Self> {
+            let mss = u32::from(mss);
+            if mss == 0 {
+                return None;
+            }
+            Some(Self {
+                mss,
+                window: (10 * mss).min((2 * mss).max(14_600)),
+                threshold: 0x7fff_ffff,
+                credit: 0,
+            })
+        }
+
+        /// Current congestion window in bytes.
+        pub const fn window(&self) -> u32 {
+            self.window
+        }
+
+        /// Current slow-start threshold in bytes.
+        pub const fn threshold(&self) -> u32 {
+            self.threshold
+        }
+
+        /// Remaining allowance after applying flow and congestion control.
+        pub fn available(&self, flight: u32, peer_window: u32) -> u32 {
+            self.window.min(peer_window).saturating_sub(flight)
+        }
+
+        /// Accounts for newly acknowledged bytes outside loss recovery.
+        /// Duplicate ACKs do not increase the congestion window.
+        pub fn acknowledge(&mut self, bytes: u32) {
+            if bytes == 0 {
+                return;
+            }
+            if self.window < self.threshold {
+                self.window = self.window.saturating_add(bytes.min(self.mss)).min(0x7fff_ffff);
+            } else {
+                self.credit = self.credit.saturating_add(bytes.min(self.window));
+                if self.credit >= self.window {
+                    self.credit -= self.window;
+                    self.window = self.window.saturating_add(self.mss).min(0x7fff_ffff);
+                }
+            }
+        }
+
+        /// Applies retransmission timeout congestion response.
+        /// The caller must supply actual outstanding flight size.
+        pub fn timeout(&mut self, flight: u32) {
+            self.threshold = (flight / 2).max(2 * self.mss).min(0x7fff_ffff);
+            self.window = self.mss;
+            self.credit = 0;
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn initial_window_and_flow_limit() {
+            assert_eq!(Reno::new(0), None);
+            let mut reno = Reno::new(1460).unwrap();
+            assert_eq!(reno.window(), 14_600);
+            assert_eq!(reno.available(1000, 4000), 3000);
+            reno.acknowledge(0);
+            assert_eq!(reno.window(), 14_600);
+            reno.acknowledge(2920);
+            assert_eq!(reno.window(), 16_060);
+        }
+
+        #[test]
+        fn timeout_then_additive_increase() {
+            let mut reno = Reno::new(1000).unwrap();
+            reno.timeout(8000);
+            assert_eq!(reno.threshold(), 4000);
+            assert_eq!(reno.window(), 1000);
+            for _ in 0..3 {
+                reno.acknowledge(1000);
+            }
+            assert_eq!(reno.window(), 4000);
+            for _ in 0..3 {
+                reno.acknowledge(1000);
+            }
+            assert_eq!(reno.window(), 4000);
+            reno.acknowledge(1000);
+            assert_eq!(reno.window(), 5000);
+            assert_eq!(reno.available(6000, 10_000), 0);
+        }
+    }
+}
+
 /// Fixed TCP header length.
 pub const MIN_HEADER_LEN: usize = 20;
 
