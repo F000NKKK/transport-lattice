@@ -30,6 +30,67 @@ impl core::fmt::Display for SegmentError {
 
 impl std::error::Error for SegmentError {}
 
+/// A borrowed TCP option, excluding its kind and length bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TcpOption<'a> {
+    /// End of option list.
+    End,
+    /// Single-byte padding.
+    NoOperation,
+    /// Length-prefixed option, including unknown kinds.
+    Data {
+        /// Wire option kind.
+        kind: u8,
+        /// Option data without the kind and length.
+        data: &'a [u8],
+    },
+}
+
+/// Malformed TCP option encoding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptionError {
+    /// Missing length or incomplete option data.
+    Truncated,
+    /// Length is smaller than the kind and length fields.
+    Length,
+}
+
+/// Allocation-free iterator over the TCP option area.
+pub struct TcpOptions<'a> {
+    remaining: &'a [u8],
+}
+
+impl<'a> Iterator for TcpOptions<'a> {
+    type Item = Result<TcpOption<'a>, OptionError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let (&kind, rest) = self.remaining.split_first()?;
+        self.remaining = &[];
+        match kind {
+            0 => Some(Ok(TcpOption::End)),
+            1 => {
+                self.remaining = rest;
+                Some(Ok(TcpOption::NoOperation))
+            }
+            _ => {
+                let Some((&length, data)) = rest.split_first() else {
+                    return Some(Err(OptionError::Truncated));
+                };
+                if length < 2 {
+                    return Some(Err(OptionError::Length));
+                }
+                let Some((data, tail)) = data.split_at_checked(usize::from(length - 2)) else {
+                    return Some(Err(OptionError::Truncated));
+                };
+                self.remaining = tail;
+                Some(Ok(TcpOption::Data { kind, data }))
+            }
+        }
+    }
+}
+
+impl core::iter::FusedIterator for TcpOptions<'_> {}
+
 /// Structurally validated segment. Caller supplies a complete IP payload;
 /// checksum verification and TCP state processing are separate operations.
 #[derive(Debug)]
@@ -108,6 +169,13 @@ impl<'a> TcpSegmentRef<'a> {
     /// Borrowed TCP options, not decoded.
     pub fn options(&self) -> &'a [u8] {
         &self.bytes[MIN_HEADER_LEN..self.header_len]
+    }
+
+    /// Iterates over options, stopping at End or the first malformed encoding.
+    pub fn iter_options(&self) -> TcpOptions<'a> {
+        TcpOptions {
+            remaining: self.options(),
+        }
     }
 
     /// Borrowed application data.
@@ -217,6 +285,45 @@ impl<B: AsRef<[u8]>> TcpSegment<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn options_borrow_data_and_stop_at_end() {
+        let mut bytes = [0; 32];
+        bytes[12] = 0x80;
+        bytes[20..].copy_from_slice(&[1, 2, 4, 5, 180, 99, 3, 42, 0, 255, 255, 255]);
+        let segment = TcpSegmentRef::parse(&bytes).unwrap();
+        let mut options = segment.iter_options();
+        assert_eq!(options.next(), Some(Ok(TcpOption::NoOperation)));
+        assert_eq!(
+            options.next(),
+            Some(Ok(TcpOption::Data {
+                kind: 2,
+                data: &bytes[23..25],
+            }))
+        );
+        assert_eq!(
+            options.next(),
+            Some(Ok(TcpOption::Data {
+                kind: 99,
+                data: &bytes[27..28],
+            }))
+        );
+        assert_eq!(options.next(), Some(Ok(TcpOption::End)));
+        assert_eq!(options.next(), None);
+    }
+
+    #[test]
+    fn malformed_options_stop_iteration() {
+        for (remaining, error) in [
+            (&[2][..], OptionError::Truncated),
+            (&[2, 1, 1][..], OptionError::Length),
+            (&[2, 4, 1][..], OptionError::Truncated),
+        ] {
+            let mut options = TcpOptions { remaining };
+            assert_eq!(options.next(), Some(Err(error)));
+            assert_eq!(options.next(), None);
+        }
+    }
 
     #[test]
     fn scatter_checksum_matches_in_place_update() {
