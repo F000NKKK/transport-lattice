@@ -73,6 +73,76 @@ pub fn sack_blocks(data: &[u8]) -> Option<impl ExactSizeIterator<Item = SackBloc
     }))
 }
 
+/// Sender sequence-space accounting, independent of buffers and timers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SendWindow {
+    unacknowledged: Sequence,
+    next: Sequence,
+    advertised: u32,
+}
+
+impl SendWindow {
+    /// Creates an empty send window at the initial sequence number.
+    pub const fn new(initial: Sequence, advertised: u16) -> Self {
+        Self {
+            unacknowledged: initial,
+            next: initial,
+            advertised: advertised as u32,
+        }
+    }
+
+    /// First unacknowledged sequence number.
+    pub const fn unacknowledged(&self) -> Sequence {
+        self.unacknowledged
+    }
+
+    /// Next sequence number available for new data.
+    pub const fn next(&self) -> Sequence {
+        self.next
+    }
+
+    /// Outstanding sequence-space bytes, including SYN and FIN when reserved.
+    pub const fn outstanding(&self) -> u32 {
+        self.unacknowledged.distance_to(self.next)
+    }
+
+    /// Remaining capacity for new sequence-space bytes.
+    pub const fn available(&self) -> u32 {
+        self.advertised.saturating_sub(self.outstanding())
+    }
+
+    /// Applies an already accepted peer window advertisement.
+    /// The negotiated scale must be at most 14.
+    pub fn set_advertised(&mut self, window: u16, scale: u8) -> bool {
+        if scale > 14 {
+            return false;
+        }
+        self.advertised = u32::from(window) << scale;
+        true
+    }
+
+    /// Reserves new sequence space, returning its start without changing state on failure.
+    pub fn reserve(&mut self, count: u32) -> Option<Sequence> {
+        if count > self.available() {
+            return None;
+        }
+        let start = self.next;
+        self.next = start.advance(count);
+        Some(start)
+    }
+
+    /// Applies a cumulative ACK within the outstanding range.
+    /// Returns newly acknowledged bytes, or None for an ACK outside that range.
+    pub fn acknowledge(&mut self, ack: Sequence) -> Option<u32> {
+        let count = self.unacknowledged.distance_to(ack);
+        if count > self.outstanding() {
+            return None;
+        }
+        self.unacknowledged = ack;
+        Some(count)
+    }
+}
+
 /// Fixed TCP header length.
 pub const MIN_HEADER_LEN: usize = 20;
 
@@ -399,6 +469,30 @@ impl<B: AsRef<[u8]>> TcpSegment<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn send_window_handles_wrap_shrink_and_invalid_ack() {
+        let start = Sequence(u32::MAX - 3);
+        let mut window = SendWindow::new(start, 8);
+        assert_eq!(window.reserve(6), Some(start));
+        assert_eq!(window.next(), Sequence(2));
+        assert_eq!(window.available(), 2);
+        let before = window;
+        assert_eq!(window.reserve(3), None);
+        assert_eq!(window.acknowledge(start.advance(7)), None);
+        assert_eq!(window.acknowledge(Sequence(start.0 - 1)), None);
+        assert!(!window.set_advertised(1, 15));
+        assert_eq!(window, before);
+        assert!(window.set_advertised(2, 0));
+        assert_eq!(window.available(), 0);
+        assert_eq!(window.acknowledge(Sequence(0)), Some(4));
+        assert_eq!(window.acknowledge(Sequence(0)), Some(0));
+        assert_eq!(window.outstanding(), 2);
+        assert_eq!(window.acknowledge(Sequence(2)), Some(2));
+        assert_eq!(window.available(), 2);
+        assert!(window.set_advertised(u16::MAX, 14));
+        assert_eq!(window.available(), 0x3fff_c000);
+    }
 
     #[test]
     fn sack_blocks_preserve_wire_order_and_wrap() {
