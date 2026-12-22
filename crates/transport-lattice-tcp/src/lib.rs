@@ -39,6 +39,40 @@ impl Sequence {
     }
 }
 
+/// A selective acknowledgment block with an exclusive right edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SackBlock {
+    /// First acknowledged sequence number.
+    pub left: Sequence,
+    /// Exclusive end of acknowledged sequence space.
+    pub right: Sequence,
+}
+
+impl SackBlock {
+    /// Returns the block length if it is nonempty and shorter than half the sequence space.
+    pub const fn length(self) -> Option<u32> {
+        let length = self.left.distance_to(self.right);
+        if length == 0 || length >= 0x8000_0000 {
+            None
+        } else {
+            Some(length)
+        }
+    }
+}
+
+/// Iterates over borrowed SACK data without allocating or copying the option.
+/// Returns None if the data is empty or contains an incomplete block.
+pub fn sack_blocks(data: &[u8]) -> Option<impl ExactSizeIterator<Item = SackBlock> + '_> {
+    let (blocks, remainder) = data.as_chunks::<8>();
+    if blocks.is_empty() || !remainder.is_empty() {
+        return None;
+    }
+    Some(blocks.iter().map(|block| SackBlock {
+        left: Sequence(u32::from_be_bytes([block[0], block[1], block[2], block[3]])),
+        right: Sequence(u32::from_be_bytes([block[4], block[5], block[6], block[7]])),
+    }))
+}
+
 /// Fixed TCP header length.
 pub const MIN_HEADER_LEN: usize = 20;
 
@@ -365,6 +399,21 @@ impl<B: AsRef<[u8]>> TcpSegment<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sack_blocks_preserve_wire_order_and_wrap() {
+        let data = [255, 255, 255, 254, 0, 0, 0, 2, 0, 0, 0, 7, 0, 0, 0, 7];
+        let mut blocks = sack_blocks(&data).unwrap();
+        assert_eq!(blocks.len(), 2);
+        let first = blocks.next().unwrap();
+        assert_eq!(first.left, Sequence(u32::MAX - 1));
+        assert_eq!(first.right, Sequence(2));
+        assert_eq!(first.length(), Some(4));
+        assert_eq!(blocks.next().unwrap().length(), None);
+        assert_eq!(blocks.next(), None);
+        assert!(sack_blocks(&data[..15]).is_none());
+        assert!(sack_blocks(&[]).is_none());
+    }
 
     #[test]
     fn sequence_arithmetic_wraps_without_total_order() {
