@@ -710,6 +710,8 @@ pub mod congestion {
         window: u32,
         threshold: u32,
         credit: u32,
+        duplicates: u8,
+        recovering: bool,
     }
 
     impl Reno {
@@ -724,6 +726,8 @@ pub mod congestion {
                 window: (10 * mss).min((2 * mss).max(14_600)),
                 threshold: 0x7fff_ffff,
                 credit: 0,
+                duplicates: 0,
+                recovering: false,
             })
         }
 
@@ -748,6 +752,13 @@ pub mod congestion {
             if bytes == 0 {
                 return;
             }
+            self.duplicates = 0;
+            if self.recovering {
+                self.recovering = false;
+                self.window = self.threshold;
+                self.credit = 0;
+                return;
+            }
             if self.window < self.threshold {
                 self.window = self.window.saturating_add(bytes.min(self.mss)).min(0x7fff_ffff);
             } else {
@@ -759,12 +770,40 @@ pub mod congestion {
             }
         }
 
+        /// Processes a qualified duplicate ACK (no new data or window update).
+        /// Returns true on entry into fast recovery, requesting retransmission.
+        pub fn duplicate_ack(&mut self, flight: u32) -> bool {
+            if flight == 0 {
+                return false;
+            }
+            if self.recovering {
+                self.window = self.window.saturating_add(self.mss).min(0x7fff_ffff);
+                return false;
+            }
+            self.duplicates = self.duplicates.saturating_add(1);
+            if self.duplicates != 3 {
+                return false;
+            }
+            self.threshold = (flight / 2).max(2 * self.mss).min(0x7fff_ffff);
+            self.window = self.threshold.saturating_add(3 * self.mss).min(0x7fff_ffff);
+            self.credit = 0;
+            self.recovering = true;
+            true
+        }
+
+        /// Reports whether classic Reno fast recovery is active.
+        pub const fn recovering(&self) -> bool {
+            self.recovering
+        }
+
         /// Applies retransmission timeout congestion response.
         /// The caller must supply actual outstanding flight size.
         pub fn timeout(&mut self, flight: u32) {
             self.threshold = (flight / 2).max(2 * self.mss).min(0x7fff_ffff);
             self.window = self.mss;
             self.credit = 0;
+            self.duplicates = 0;
+            self.recovering = false;
         }
     }
 
@@ -782,6 +821,28 @@ pub mod congestion {
             assert_eq!(reno.window(), 14_600);
             reno.acknowledge(2920);
             assert_eq!(reno.window(), 16_060);
+        }
+
+        #[test]
+        fn fast_retransmit_and_recovery() {
+            let mut reno = Reno::new(1000).unwrap();
+            assert!(!reno.duplicate_ack(8000));
+            assert!(!reno.duplicate_ack(8000));
+            assert!(reno.duplicate_ack(8000));
+            assert!(reno.recovering());
+            assert_eq!(reno.threshold(), 4000);
+            assert_eq!(reno.window(), 7000);
+            assert!(!reno.duplicate_ack(8000));
+            assert_eq!(reno.window(), 8000);
+            reno.acknowledge(1000);
+            assert!(!reno.recovering());
+            assert_eq!(reno.window(), 4000);
+            for _ in 0..3 {
+                reno.duplicate_ack(4000);
+            }
+            reno.timeout(4000);
+            assert!(!reno.recovering());
+            assert_eq!(reno.window(), 1000);
         }
 
         #[test]
