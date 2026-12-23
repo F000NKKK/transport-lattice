@@ -1,4 +1,4 @@
-use ip_lattice_model::Ipv4Address;
+use ip_lattice_model::{Ipv4Address, checksum::{checksum, checksum_scalar}};
 use smoltcp::wire::{IpAddress, TcpPacket, UdpPacket};
 use std::{hint::black_box, time::Instant};
 use transport_lattice_tcp::{TcpSegmentRef, update_checksum_ipv4 as tcp_update};
@@ -27,7 +27,7 @@ fn main() {
     let sm_src = IpAddress::v4(192, 0, 2, 1);
     let sm_dst = IpAddress::v4(198, 51, 100, 2);
     println!("protocol,wire_bytes,offset,implementation,ns_per_packet");
-    for size in [64usize, 128, 256, 512, 1500, 9000, 65515] {
+    for size in [64usize, 65, 128, 256, 512, 1500, 1501, 9000, 65515] {
         for offset in [0usize, 1] {
             let mut storage = vec![0x5a; size + offset];
             let bytes = &mut storage[offset..];
@@ -40,6 +40,8 @@ fn main() {
             let lattice = || UdpDatagramRef::parse(black_box(bytes)).unwrap().verify_ipv4(src, dst);
             let smol = || UdpPacket::new_checked(black_box(bytes)).unwrap().verify_checksum(&sm_src, &sm_dst);
             assert!(lattice() && smol());
+            let seed = pseudo_seed(17, size);
+            compare_kernels("udp", size, offset, bytes, seed);
             println!("udp,{size},{offset},lattice,{:.3}", measure(lattice));
             println!("udp,{size},{offset},smoltcp,{:.3}", measure(smol));
 
@@ -53,8 +55,23 @@ fn main() {
             let lattice = || TcpSegmentRef::parse(black_box(bytes)).unwrap().verify_ipv4(src, dst);
             let smol = || TcpPacket::new_checked(black_box(bytes)).unwrap().verify_checksum(&sm_src, &sm_dst);
             assert!(lattice() && smol());
+            let seed = pseudo_seed(6, size);
+            compare_kernels("tcp", size, offset, bytes, seed);
             println!("tcp,{size},{offset},lattice,{:.3}", measure(lattice));
             println!("tcp,{size},{offset},smoltcp,{:.3}", measure(smol));
         }
     }
+}
+
+fn pseudo_seed(protocol: u8, size: usize) -> u64 {
+    0xc000 + 0x0201 + 0xc633 + 0x6402 + u64::from(protocol) + size as u64
+}
+
+fn compare_kernels(protocol: &str, size: usize, offset: usize, bytes: &[u8], seed: u64) {
+    assert_eq!(checksum_scalar(bytes, seed), 0);
+    assert_eq!(checksum(bytes, seed), 0);
+    println!("{protocol}-checksum,{size},{offset},scalar,{:.3}",
+        measure(|| checksum_scalar(black_box(bytes), black_box(seed)) == 0));
+    println!("{protocol}-checksum,{size},{offset},dispatch,{:.3}",
+        measure(|| checksum(black_box(bytes), black_box(seed)) == 0));
 }
