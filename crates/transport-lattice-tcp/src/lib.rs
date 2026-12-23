@@ -1571,6 +1571,11 @@ pub mod sender {
             self.window.outstanding()
         }
 
+        /// Whether a sequence-consuming control flag is outstanding.
+        pub const fn control_pending(&self) -> bool {
+            self.control.pending().is_some()
+        }
+
         /// Whether the peer advertises a nonzero window.
         pub const fn window_open(&self) -> bool {
             self.window.advertised != 0
@@ -1916,9 +1921,23 @@ pub mod connection {
             self.sender.deadline()
         }
 
+        /// Polls typed recovery, keeping control retransmissions independent of persist.
+        pub fn poll_retransmit(&mut self, now: u64) -> Option<super::lifecycle::Retransmit> {
+            if self.persist_suppresses_rto() {
+                return None;
+            }
+            self.sender.poll_retransmit(now)
+        }
+
+        fn persist_suppresses_rto(&self) -> bool {
+            self.persist_deadline().is_some()
+                && !self.sender.window_open()
+                && !self.sender.control_pending()
+        }
+
         /// Polls retransmission recovery without accessing a system clock.
         pub fn poll_timeout(&mut self, now: u64) -> Option<(Sequence, u32)> {
-            if self.persist_deadline().is_some() && !self.sender.window_open() {
+            if self.persist_suppresses_rto() {
                 return None;
             }
             self.sender.poll_timeout(now)
@@ -1935,7 +1954,7 @@ pub mod connection {
         pub fn sync_persist(&mut self, now: u64, pending: bool) {
             self.persist.observe(
                 now,
-                !self.sender.window_open(),
+                !self.sender.window_open() && !self.sender.control_pending(),
                 pending || self.sender.outstanding() != 0,
                 self.sender.rto(),
             );
@@ -1963,7 +1982,7 @@ pub mod connection {
 
         /// Plans a due probe without changing sequence accounting or timers.
         pub fn plan_probe(&self, now: u64) -> Option<Sequence> {
-            if !self.probe_due(now) || self.sender.window_open() {
+            if !self.probe_due(now) || self.sender.window_open() || self.sender.control_pending() {
                 return None;
             }
             Some(self.sender.outstanding_probe().unwrap_or_else(|| self.sender.next()))
@@ -2014,7 +2033,7 @@ pub mod connection {
         /// Immediate ACK requests are queried separately with ack_due.
         pub fn next_deadline(&self) -> Option<u64> {
             let persist = self.persist_deadline();
-            let retransmission = if persist.is_some() && !self.sender.window_open() {
+            let retransmission = if self.persist_suppresses_rto() {
                 None
             } else {
                 self.deadline()
@@ -2155,6 +2174,23 @@ pub mod connection {
             assert_eq!(connection.persist_deadline(), None);
             connection.sync_persist(900, true);
             assert!(connection.persist_deadline().is_some());
+        }
+
+        #[test]
+        fn control_recovery_is_not_suppressed_by_persist() {
+            use super::super::lifecycle::{Control, Retransmit};
+
+            let mut connection =
+                Connection::<2, 2>::established(Sequence(10), Sequence(100), 0, 8, 1000)
+                    .unwrap();
+            assert_eq!(connection.sender().sent_control(Control::Fin, 0), Some(Sequence(10)));
+            connection.observe_persist(0, true, true);
+            assert_eq!(connection.plan_probe(1000), None);
+            assert_eq!(connection.next_deadline(), Some(1000));
+            assert_eq!(connection.poll_retransmit(1000), Some(Retransmit::Control {
+                sequence: Sequence(10),
+                flag: Control::Fin,
+            }));
         }
 
         #[test]
