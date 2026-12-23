@@ -773,6 +773,50 @@ pub mod lifecycle {
         }
     }
 
+    /// One outstanding sequence-consuming control flag.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Control {
+        /// Synchronize sequence numbers.
+        Syn,
+        /// Finish the local byte stream.
+        Fin,
+    }
+
+    /// Tracks a committed SYN or FIN independently of payload storage.
+    #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+    pub struct ControlFlight {
+        pending: Option<(super::Sequence, Control)>,
+    }
+
+    impl ControlFlight {
+        /// Records a control transmission after successful output.
+        /// Repeated transmission of the same flag and sequence is idempotent.
+        pub fn sent(&mut self, sequence: super::Sequence, control: Control) -> bool {
+            let entry = (sequence, control);
+            if let Some(pending) = self.pending {
+                return pending == entry;
+            }
+            self.pending = Some(entry);
+            true
+        }
+
+        /// Returns the outstanding control flag and its original sequence.
+        pub const fn pending(&self) -> Option<(super::Sequence, Control)> {
+            self.pending
+        }
+
+        /// Accepts the exact acknowledgment of the control byte.
+        /// The caller validates the cumulative ACK against the send window first.
+        pub fn acknowledge(&mut self, ack: super::Sequence) -> Option<Control> {
+            let (sequence, control) = self.pending?;
+            if ack != sequence.advance(1) {
+                return None;
+            }
+            self.pending = None;
+            Some(control)
+        }
+    }
+
     /// Lifecycle state with an explicit, caller-configured TIME-WAIT interval.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct TimedState {
@@ -830,6 +874,22 @@ pub mod lifecycle {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn control_flight_wrap_and_retransmission() {
+            use super::super::Sequence;
+
+            let mut flight = ControlFlight::default();
+            assert!(flight.sent(Sequence(u32::MAX), Control::Syn));
+            assert!(flight.sent(Sequence(u32::MAX), Control::Syn));
+            assert!(!flight.sent(Sequence(0), Control::Fin));
+            assert_eq!(flight.acknowledge(Sequence(u32::MAX)), None);
+            assert_eq!(flight.acknowledge(Sequence(1)), None);
+            assert_eq!(flight.acknowledge(Sequence(0)), Some(Control::Syn));
+            assert_eq!(flight.pending(), None);
+            assert!(flight.sent(Sequence(42), Control::Fin));
+            assert_eq!(flight.acknowledge(Sequence(43)), Some(Control::Fin));
+        }
 
         #[test]
         fn time_wait_restarts_on_repeated_fin() {
