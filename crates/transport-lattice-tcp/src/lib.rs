@@ -429,6 +429,7 @@ pub mod reorder {
         queue: Reorder<N>,
         capacity: u32,
         buffered: u32,
+        finished: bool,
     }
 
     impl<const N: usize> ReceiveQueue<N> {
@@ -441,6 +442,7 @@ pub mod reorder {
                 queue: Reorder::new(next),
                 capacity,
                 buffered: 0,
+                finished: false,
             })
         }
 
@@ -451,7 +453,7 @@ pub mod reorder {
 
         /// Advertisable sequence span, including already stored out-of-order bytes.
         pub const fn window(&self) -> u32 {
-            self.capacity - self.buffered
+            if self.finished { 0 } else { self.capacity - self.buffered }
         }
 
         /// Contiguous bytes waiting for application consumption.
@@ -467,6 +469,24 @@ pub mod reorder {
         /// Returns committed out-of-order blocks for SACK selection.
         pub fn blocks(&self) -> impl ExactSizeIterator<Item = SackBlock> + '_ {
             self.queue.blocks()
+        }
+
+        /// Consumes an in-order FIN without charging payload storage.
+        /// Out-of-order FINs must be retried after missing data arrives.
+        pub fn finish(&mut self, sequence: Sequence) -> bool {
+            if self.finished || sequence != self.next() || self.window() == 0
+                || self.blocks().len() != 0
+            {
+                return false;
+            }
+            self.queue = Reorder::new(sequence.advance(1));
+            self.finished = true;
+            true
+        }
+
+        /// Whether the peer's byte stream has ended.
+        pub const fn finished(&self) -> bool {
+            self.finished
         }
 
         /// Plans a clipped receive range and visits only previously unstored bytes.
@@ -590,6 +610,23 @@ pub mod reorder {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn fin_consumes_sequence_without_consuming_storage() {
+            let mut queue = ReceiveQueue::<2>::new(Sequence(u32::MAX - 1), 8).unwrap();
+            assert!(!queue.finish(Sequence(u32::MAX)));
+            assert_eq!(queue.commit(SackBlock {
+                left: Sequence(u32::MAX - 1),
+                right: Sequence(u32::MAX),
+            }), Some(1));
+            assert!(queue.finish(Sequence(u32::MAX)));
+            assert_eq!(queue.next(), Sequence(0));
+            assert!(queue.finished());
+            assert_eq!(queue.buffered(), 1);
+            assert!(!queue.finish(Sequence(0)));
+            assert!(queue.release(1));
+            assert_eq!(queue.window(), 0);
+        }
 
         #[test]
         fn plan_visits_only_novel_bytes() {
