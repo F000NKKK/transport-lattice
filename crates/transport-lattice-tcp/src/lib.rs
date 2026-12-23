@@ -773,9 +773,81 @@ pub mod lifecycle {
         }
     }
 
+    /// Lifecycle state with an explicit, caller-configured TIME-WAIT interval.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct TimedState {
+        state: State,
+        duration: u64,
+        deadline: Option<u64>,
+    }
+
+    impl TimedState {
+        /// Creates a closed lifecycle with a nonzero TIME-WAIT duration in milliseconds.
+        pub const fn new(duration: u64) -> Option<Self> {
+            if duration == 0 {
+                return None;
+            }
+            Some(Self {
+                state: State::Closed,
+                duration,
+                deadline: None,
+            })
+        }
+
+        /// Returns the current lifecycle state.
+        pub const fn state(&self) -> State {
+            self.state
+        }
+
+        /// Returns the TIME-WAIT expiration deadline.
+        pub const fn deadline(&self) -> Option<u64> {
+            self.deadline
+        }
+
+        /// Applies a validated event, restarting TIME-WAIT on a repeated FIN.
+        /// Expiration is accepted only when the deadline has elapsed.
+        pub fn transition(&mut self, event: Event, now: u64) -> Option<Action> {
+            if event == Event::TimeWaitExpired
+                && !self.deadline.is_some_and(|deadline| now >= deadline)
+            {
+                return None;
+            }
+            let action = self.state.transition(event)?;
+            self.deadline = if self.state == State::TimeWait {
+                Some(now.saturating_add(self.duration))
+            } else {
+                None
+            };
+            Some(action)
+        }
+
+        /// Expires TIME-WAIT if due.
+        pub fn poll(&mut self, now: u64) -> bool {
+            self.transition(Event::TimeWaitExpired, now).is_some()
+        }
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn time_wait_restarts_on_repeated_fin() {
+            let mut state = TimedState::new(120_000).unwrap();
+            assert!(TimedState::new(0).is_none());
+            assert_eq!(state.transition(Event::Connect, 0), Some(Action::Syn));
+            assert_eq!(state.transition(Event::SynAck, 1), Some(Action::Ack));
+            assert_eq!(state.transition(Event::Close, 2), Some(Action::FinAck));
+            assert_eq!(state.transition(Event::FinAck, 3), Some(Action::Ack));
+            assert_eq!(state.deadline(), Some(120_003));
+            assert!(!state.poll(120_002));
+            assert_eq!(state.transition(Event::Fin, 120_002), Some(Action::Ack));
+            assert_eq!(state.deadline(), Some(240_002));
+            assert!(!state.poll(120_003));
+            assert!(state.poll(240_002));
+            assert_eq!(state.state(), State::Closed);
+            assert_eq!(state.deadline(), None);
+        }
 
         #[test]
         fn active_open_and_simultaneous_close() {
