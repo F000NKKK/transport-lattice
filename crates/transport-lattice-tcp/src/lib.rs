@@ -2182,6 +2182,38 @@ pub mod connection {
             self.receiver.commit(block)
         }
 
+        /// Accepts an in-order peer FIN and advances the lifecycle.
+        /// Duplicate FINs request an ACK and refresh TIME-WAIT when applicable.
+        pub fn receive_fin(
+            &mut self,
+            lifecycle: &mut super::lifecycle::TimedState,
+            sequence: Sequence,
+            now: u64,
+        ) -> bool {
+            use super::lifecycle::{Event, State};
+            if self.receiver.finished() {
+                if sequence.advance(1) != self.acknowledgment() {
+                    return false;
+                }
+                if lifecycle.state() == State::TimeWait {
+                    let _ = lifecycle.transition(Event::Fin, now);
+                }
+                self.ack.force();
+                return true;
+            }
+            let mut next = *lifecycle;
+            if next.transition(Event::Fin, now).is_none() {
+                return false;
+            }
+            if !self.receiver.finish(sequence) {
+                self.ack.force();
+                return false;
+            }
+            *lifecycle = next;
+            self.ack.force();
+            true
+        }
+
         /// Receives data and schedules its acknowledgment using monotonic time.
         pub fn receive_at(
             &mut self,
@@ -2250,6 +2282,28 @@ pub mod connection {
             assert_eq!(connection.persist_deadline(), None);
             connection.sync_persist(900, true);
             assert!(connection.persist_deadline().is_some());
+        }
+
+        #[test]
+        fn peer_fin_closes_receive_side_and_acknowledges_duplicates() {
+            use super::super::lifecycle::{Event, State, TimedState};
+
+            let mut connection =
+                Connection::<2, 2>::established(Sequence(10), Sequence(u32::MAX), 4096, 8, 1000)
+                    .unwrap();
+            let mut lifecycle = TimedState::new(120_000).unwrap();
+            lifecycle.transition(Event::Connect, 0).unwrap();
+            lifecycle.transition(Event::SynAck, 1).unwrap();
+            assert!(!connection.receive_fin(&mut lifecycle, Sequence(0), 2));
+            assert_eq!(lifecycle.state(), State::Established);
+            assert!(connection.receive_fin(&mut lifecycle, Sequence(u32::MAX), 3));
+            assert_eq!(lifecycle.state(), State::CloseWait);
+            assert_eq!(connection.acknowledgment(), Sequence(0));
+            assert!(connection.ack_due(3));
+            connection.ack_transmitted();
+            assert!(connection.receive_fin(&mut lifecycle, Sequence(u32::MAX), 4));
+            assert!(connection.ack_due(4));
+            assert_eq!(connection.sent(1, 5), Some(Sequence(10)));
         }
 
         #[test]
