@@ -1435,6 +1435,27 @@ pub mod sender {
             self.window.available().min(self.congestion.window().saturating_sub(self.window.outstanding())).min(self.mss)
         }
 
+        /// Returns the first unacknowledged sequence number.
+        pub const fn unacknowledged(&self) -> Sequence {
+            self.window.unacknowledged()
+        }
+
+        /// Returns the next new data sequence number.
+        pub const fn next(&self) -> Sequence {
+            self.window.next()
+        }
+
+        /// Returns outstanding sequence-space length.
+        pub const fn outstanding(&self) -> u32 {
+            self.window.outstanding()
+        }
+
+        /// Plans a one-byte retransmission for a persist probe.
+        /// New data probes require separate sequence accounting.
+        pub fn outstanding_probe(&self) -> Option<Sequence> {
+            (self.outstanding() != 0).then(|| self.unacknowledged())
+        }
+
         /// Records a committed transmission without owning or copying its payload.
         pub fn sent(&mut self, length: u32, now: u64) -> Option<Sequence> {
             if length == 0 || length > self.available() {
@@ -1529,6 +1550,22 @@ pub mod sender {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn outstanding_probe_tracks_cumulative_ack_without_mutation() {
+            let start = Sequence(u32::MAX);
+            let mut sender = Sender::<2>::new(start, 4000, 1000).unwrap();
+            assert_eq!(sender.outstanding_probe(), None);
+            assert_eq!(sender.sent(2, 10), Some(start));
+            let original = sender;
+            assert_eq!(sender.outstanding_probe(), Some(start));
+            assert_eq!(sender, original);
+            assert_eq!(sender.next(), Sequence(1));
+            assert!(sender.acknowledge(Sequence(0), 20).is_some());
+            assert_eq!(sender.outstanding_probe(), Some(Sequence(0)));
+            assert!(sender.acknowledge(Sequence(1), 30).is_some());
+            assert_eq!(sender.outstanding_probe(), None);
+        }
 
         #[test]
         fn timer_tracks_oldest_flight_and_backs_off() {
@@ -1710,7 +1747,7 @@ pub mod connection {
 
         /// Returns whether all transmitted data has been cumulatively acknowledged.
         pub fn send_drained(&self) -> bool {
-            self.sender.deadline().is_none()
+            self.sender.outstanding() == 0
         }
 
         /// Returns the earliest timer deadline including an external lifecycle.
