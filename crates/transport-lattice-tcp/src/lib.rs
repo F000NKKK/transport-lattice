@@ -1526,6 +1526,8 @@ pub mod sender {
         tracker: Tracker,
         scoreboard: Scoreboard<N>,
         mss: u32,
+        control: super::lifecycle::ControlFlight,
+        finished: bool,
         rtt: RttEstimator,
         timer: RetransmissionTimer,
     }
@@ -1539,6 +1541,8 @@ pub mod sender {
                 tracker: Tracker::default(),
                 scoreboard: Scoreboard::new(initial),
                 mss: u32::from(mss),
+                control: super::lifecycle::ControlFlight::default(),
+                finished: false,
                 rtt: RttEstimator::new(),
                 timer: RetransmissionTimer::default(),
             })
@@ -1546,6 +1550,9 @@ pub mod sender {
 
         /// Available new data allowance, limited to one segment.
         pub fn available(&self) -> u32 {
+            if self.finished || self.control.pending().is_some() {
+                return 0;
+            }
             self.window.available().min(self.congestion.window().saturating_sub(self.window.outstanding())).min(self.mss)
         }
 
@@ -1579,7 +1586,7 @@ pub mod sender {
         /// Existing flight is retransmitted without reserving new sequence space.
         /// An empty flight reserves exactly one byte despite the closed window.
         pub fn commit_probe(&mut self, now: u64) -> Option<Sequence> {
-            if self.window.advertised != 0 {
+            if self.finished || self.control.pending().is_some() || self.window.advertised != 0 {
                 return None;
             }
             if self.outstanding() != 0 {
@@ -1594,6 +1601,32 @@ pub mod sender {
             let _ = self.tracker.retransmit(1);
             self.timer.arm(now, &self.rtt);
             Some(start)
+        }
+
+        /// Commits a standalone SYN or FIN after successful output.
+        /// Control transmission requires an empty data flight.
+        pub fn sent_control(&mut self, flag: super::lifecycle::Control, now: u64) -> Option<Sequence> {
+            if self.finished || self.outstanding() != 0 {
+                return None;
+            }
+            let start = self.next();
+            if !self.tracker.sent(start, 1, now) {
+                return None;
+            }
+            let _ = self.control.sent(start, flag);
+            self.window.next = start.advance(1);
+            self.finished = flag == super::lifecycle::Control::Fin;
+            self.timer.arm(now, &self.rtt);
+            Some(start)
+        }
+
+        /// Classifies an outstanding retransmission without accessing payload storage.
+        pub fn classify_retransmission(&self, start: Sequence, length: u32) -> Option<super::lifecycle::Retransmit> {
+            let offset = self.unacknowledged().distance_to(start);
+            if offset >= self.outstanding() || length > self.outstanding() - offset {
+                return None;
+            }
+            self.control.classify(start, length)
         }
 
         /// Records a committed transmission without owning or copying its payload.
@@ -1624,7 +1657,9 @@ pub mod sender {
             let result = self.tracker.acknowledge(ack, now)?;
             self.scoreboard.advance(ack, outstanding);
             let _ = self.window.acknowledge(ack);
-            self.congestion.acknowledge(count);
+            if self.control.acknowledge(ack).is_none() {
+                self.congestion.acknowledge(count);
+            }
             if let Some(sample) = result.1 {
                 self.rtt.sample(sample);
             }
@@ -1648,6 +1683,9 @@ pub mod sender {
 
         /// Processes a qualified duplicate ACK and requests fast retransmission.
         pub fn duplicate_ack(&mut self) -> Option<(Sequence, u32)> {
+            if self.control.pending().is_some() || self.outstanding() == 0 {
+                return None;
+            }
             if self.congestion.duplicate_ack(self.window.outstanding()) {
                 self.tracker.retransmit(self.mss)
             } else {
@@ -1681,7 +1719,9 @@ pub mod sender {
             if flight == 0 {
                 return None;
             }
-            self.congestion.timeout(flight);
+            if self.control.pending().is_none() {
+                self.congestion.timeout(flight);
+            }
             self.scoreboard.clear();
             self.tracker.retransmit(self.mss)
         }
@@ -1690,6 +1730,24 @@ pub mod sender {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn control_flight_wraps_and_fin_blocks_new_data() {
+            use super::super::lifecycle::{Control, Retransmit};
+            let start = Sequence(u32::MAX);
+            let mut sender = Sender::<2>::new(start, 4000, 1000).unwrap();
+            assert_eq!(sender.sent_control(Control::Syn, 10), Some(start));
+            assert_eq!(sender.available(), 0);
+            assert_eq!(sender.classify_retransmission(start, 1), Some(Retransmit::Control {
+                sequence: start,
+                flag: Control::Syn,
+            }));
+            assert!(sender.acknowledge(Sequence(0), 20).is_some());
+            assert_eq!(sender.sent_control(Control::Fin, 30), Some(Sequence(0)));
+            assert!(sender.acknowledge(Sequence(1), 40).is_some());
+            assert_eq!(sender.available(), 0);
+            assert_eq!(sender.sent(1, 50), None);
+        }
 
         #[test]
         fn new_probe_reserves_only_one_byte_across_wrap() {
