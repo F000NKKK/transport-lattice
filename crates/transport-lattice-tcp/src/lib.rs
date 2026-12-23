@@ -1579,7 +1579,8 @@ pub mod sender {
         /// Plans a one-byte retransmission for a persist probe.
         /// New data probes require separate sequence accounting.
         pub fn outstanding_probe(&self) -> Option<Sequence> {
-            (self.outstanding() != 0).then(|| self.unacknowledged())
+            (self.outstanding() != 0 && self.control.pending().is_none())
+                .then(|| self.unacknowledged())
         }
 
         /// Records a successfully transmitted one-byte zero-window probe.
@@ -1703,6 +1704,12 @@ pub mod sender {
             self.rtt.timeout()
         }
 
+        /// Returns a typed timeout request without treating SYN or FIN as payload.
+        pub fn poll_retransmit(&mut self, now: u64) -> Option<super::lifecycle::Retransmit> {
+            let (start, length) = self.poll_timeout(now)?;
+            self.classify_retransmission(start, length)
+        }
+
         /// Requests timeout recovery only when the timer is due.
         pub fn poll_timeout(&mut self, now: u64) -> Option<(Sequence, u32)> {
             if !self.timer.expired(now) {
@@ -1730,6 +1737,26 @@ pub mod sender {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn typed_timeout_retransmits_control_without_payload() {
+            use super::super::lifecycle::{Control, Retransmit};
+
+            let mut sender = Sender::<2>::new(Sequence(42), 4096, 1000).unwrap();
+            assert_eq!(sender.sent_control(Control::Fin, 10), Some(Sequence(42)));
+            assert_eq!(sender.outstanding_probe(), None);
+            assert_eq!(sender.poll_retransmit(1009), None);
+            assert_eq!(
+                sender.poll_retransmit(1010),
+                Some(Retransmit::Control {
+                    sequence: Sequence(42),
+                    flag: Control::Fin,
+                })
+            );
+            assert_eq!(sender.next(), Sequence(43));
+            assert_eq!(sender.acknowledge(Sequence(43), 1020), Some((1, None)));
+            assert_eq!(sender.poll_retransmit(3010), None);
+        }
 
         #[test]
         fn control_flight_wraps_and_fin_blocks_new_data() {
