@@ -1731,6 +1731,27 @@ pub mod connection {
             self.persist.observe(now, closed, pending, self.sender.rto());
         }
 
+        /// Synchronizes persist scheduling with the actual sender window.
+        /// Pending denotes new application data; outstanding bytes also need probes.
+        pub fn sync_persist(&mut self, now: u64, pending: bool) {
+            self.persist.observe(
+                now,
+                !self.sender.window_open(),
+                pending || self.sender.outstanding() != 0,
+                self.sender.rto(),
+            );
+        }
+
+        /// Applies a validated window advertisement and synchronizes persist.
+        /// Invalid scale leaves both sender and timer unchanged.
+        pub fn advertise_at(&mut self, window: u16, scale: u8, now: u64, pending: bool) -> bool {
+            if !self.sender.advertise(window, scale) {
+                return false;
+            }
+            self.sync_persist(now, pending);
+            true
+        }
+
         /// Returns the next zero-window probe deadline.
         pub const fn persist_deadline(&self) -> Option<u64> {
             self.persist.deadline()
@@ -1913,6 +1934,29 @@ pub mod connection {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn persist_follows_validated_window_and_outstanding_data() {
+            let mut connection =
+                Connection::<2, 2>::established(Sequence(10), Sequence(100), 4096, 8, 1000)
+                    .unwrap();
+            assert_eq!(connection.sent(1, 0), Some(Sequence(10)));
+            assert!(connection.advertise_at(0, 0, 10, false));
+            assert_eq!(connection.persist_deadline(), Some(1010));
+            let before = connection;
+            assert!(!connection.advertise_at(4096, 15, 20, true));
+            assert_eq!(connection, before);
+            connection.sync_persist(500, false);
+            assert_eq!(connection.persist_deadline(), Some(1010));
+            assert!(connection.advertise_at(4096, 0, 600, false));
+            assert_eq!(connection.persist_deadline(), None);
+            assert_eq!(connection.next_deadline(), Some(1000));
+            assert!(connection.acknowledge(Sequence(11), 700).is_some());
+            assert!(connection.advertise_at(0, 0, 800, false));
+            assert_eq!(connection.persist_deadline(), None);
+            connection.sync_persist(900, true);
+            assert!(connection.persist_deadline().is_some());
+        }
 
         #[test]
         fn persist_probe_suppresses_competing_retransmission() {
