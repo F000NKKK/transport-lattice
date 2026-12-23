@@ -1708,6 +1708,22 @@ pub mod connection {
                 .min()
         }
 
+        /// Returns whether all transmitted data has been cumulatively acknowledged.
+        pub fn send_drained(&self) -> bool {
+            self.sender.deadline().is_none()
+        }
+
+        /// Returns the earliest timer deadline including an external lifecycle.
+        pub fn next_deadline_with_lifecycle(
+            &self,
+            lifecycle: &super::lifecycle::TimedState,
+        ) -> Option<u64> {
+            [self.next_deadline(), lifecycle.deadline()]
+                .into_iter()
+                .flatten()
+                .min()
+        }
+
         /// Accesses sender accounting and transmission scheduling.
         pub fn sender(&mut self) -> &mut Sender<TX> {
             &mut self.sender
@@ -1795,6 +1811,25 @@ pub mod connection {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn lifecycle_deadline_participates_in_scheduling() {
+            use super::super::lifecycle::{Event, TimedState};
+
+            let connection =
+                Connection::<2, 2>::established(Sequence(10), Sequence(100), 4096, 8, 1000)
+                    .unwrap();
+            let mut lifecycle = TimedState::new(120_000).unwrap();
+            assert!(connection.send_drained());
+            assert_eq!(connection.next_deadline_with_lifecycle(&lifecycle), None);
+            lifecycle.transition(Event::Connect, 0).unwrap();
+            lifecycle.transition(Event::SynAck, 1).unwrap();
+            lifecycle.transition(Event::Close, 2).unwrap();
+            lifecycle.transition(Event::FinAck, 3).unwrap();
+            assert_eq!(connection.next_deadline_with_lifecycle(&lifecycle), Some(120_003));
+            assert!(lifecycle.poll(120_003));
+            assert_eq!(connection.next_deadline_with_lifecycle(&lifecycle), None);
+        }
 
         #[test]
         fn idle_probes_yield_to_active_transmission() {
