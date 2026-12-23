@@ -27,7 +27,10 @@ fn compare<const N: usize>(used: usize) {
         ("invalid", block(4096, 4097)),
     ] {
         let mut trial = board;
-        assert_eq!(board.can_insert(candidate, 4096), trial.insert(candidate, 4096));
+        assert_eq!(
+            board.can_insert(candidate, 4096),
+            trial.insert(candidate, 4096)
+        );
         let mut direct = [0.0; 8];
         let mut copy = [0.0; 8];
         let mut check = || black_box(&board).can_insert(black_box(candidate), 4096);

@@ -184,7 +184,9 @@ impl ReceiveWindow {
         }
         start.in_window(self.next, self.available)
             || (length != 0
-                && start.advance(length - 1).in_window(self.next, self.available))
+                && start
+                    .advance(length - 1)
+                    .in_window(self.next, self.available))
     }
 
     /// Consumes contiguous sequence space without exceeding available capacity.
@@ -331,7 +333,10 @@ pub mod receiver {
         /// Creates a receiver with a fixed storage capacity.
         pub const fn new(next: Sequence, capacity: u32) -> Option<Self> {
             match ReceiveWindow::new(next, capacity) {
-                Some(window) => Some(Self { window, buffered: 0 }),
+                Some(window) => Some(Self {
+                    window,
+                    buffered: 0,
+                }),
                 None => None,
             }
         }
@@ -421,7 +426,7 @@ pub mod receiver {
 
 /// Out-of-order receive metadata for caller-owned sequence-indexed storage.
 pub mod reorder {
-    use super::{scoreboard::Scoreboard, SackBlock, Sequence};
+    use super::{SackBlock, Sequence, scoreboard::Scoreboard};
 
     /// Receive accounting with out-of-order ranges and external payload storage.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -453,7 +458,11 @@ pub mod reorder {
 
         /// Advertisable sequence span, including already stored out-of-order bytes.
         pub const fn window(&self) -> u32 {
-            if self.finished { 0 } else { self.capacity - self.buffered }
+            if self.finished {
+                0
+            } else {
+                self.capacity - self.buffered
+            }
         }
 
         /// Contiguous bytes waiting for application consumption.
@@ -463,7 +472,12 @@ pub mod reorder {
 
         /// Remaining physically unused storage.
         pub fn free(&self) -> u32 {
-            self.window() - self.queue.blocks().map(|b| b.left.distance_to(b.right)).sum::<u32>()
+            self.window()
+                - self
+                    .queue
+                    .blocks()
+                    .map(|b| b.left.distance_to(b.right))
+                    .sum::<u32>()
         }
 
         /// Returns committed out-of-order blocks for SACK selection.
@@ -474,7 +488,9 @@ pub mod reorder {
         /// Consumes an in-order FIN without charging payload storage.
         /// Out-of-order FINs must be retried after missing data arrives.
         pub fn finish(&mut self, sequence: Sequence) -> bool {
-            if self.finished || sequence != self.next() || self.window() == 0
+            if self.finished
+                || sequence != self.next()
+                || self.window() == 0
                 || self.blocks().len() != 0
             {
                 return false;
@@ -531,12 +547,18 @@ pub mod reorder {
                     break;
                 }
                 if a > cursor {
-                    visit(base.advance(cursor), &payload[(skip + cursor - left) as usize..(skip + a - left) as usize]);
+                    visit(
+                        base.advance(cursor),
+                        &payload[(skip + cursor - left) as usize..(skip + a - left) as usize],
+                    );
                 }
                 cursor = cursor.max(b).min(right);
             }
             if cursor < right {
-                visit(base.advance(cursor), &payload[(skip + cursor - left) as usize..(skip + right - left) as usize]);
+                visit(
+                    base.advance(cursor),
+                    &payload[(skip + cursor - left) as usize..(skip + right - left) as usize],
+                );
             }
             Some(block)
         }
@@ -615,10 +637,13 @@ pub mod reorder {
         fn fin_consumes_sequence_without_consuming_storage() {
             let mut queue = ReceiveQueue::<2>::new(Sequence(u32::MAX - 1), 8).unwrap();
             assert!(!queue.finish(Sequence(u32::MAX)));
-            assert_eq!(queue.commit(SackBlock {
-                left: Sequence(u32::MAX - 1),
-                right: Sequence(u32::MAX),
-            }), Some(1));
+            assert_eq!(
+                queue.commit(SackBlock {
+                    left: Sequence(u32::MAX - 1),
+                    right: Sequence(u32::MAX),
+                }),
+                Some(1)
+            );
             assert!(queue.finish(Sequence(u32::MAX)));
             assert_eq!(queue.next(), Sequence(0));
             assert!(queue.finished());
@@ -631,24 +656,32 @@ pub mod reorder {
         #[test]
         fn plan_visits_only_novel_bytes() {
             let mut queue = ReceiveQueue::<2>::new(Sequence(100), 8).unwrap();
-            assert_eq!(queue.commit(SackBlock { left: Sequence(102), right: Sequence(104) }), Some(0));
+            assert_eq!(
+                queue.commit(SackBlock {
+                    left: Sequence(102),
+                    right: Sequence(104)
+                }),
+                Some(0)
+            );
             let payload = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
             let mut calls = 0;
-            let block = queue.plan(Sequence(98), &payload, |seq, bytes| {
-                match calls {
-                    0 => {
-                        assert_eq!(seq, Sequence(100));
-                        assert_eq!(bytes, &payload[2..4]);
-                        assert_eq!(bytes.as_ptr(), payload[2..].as_ptr());
+            let block = queue
+                .plan(Sequence(98), &payload, |seq, bytes| {
+                    match calls {
+                        0 => {
+                            assert_eq!(seq, Sequence(100));
+                            assert_eq!(bytes, &payload[2..4]);
+                            assert_eq!(bytes.as_ptr(), payload[2..].as_ptr());
+                        }
+                        1 => {
+                            assert_eq!(seq, Sequence(104));
+                            assert_eq!(bytes, &payload[6..]);
+                        }
+                        _ => panic!("unexpected write"),
                     }
-                    1 => {
-                        assert_eq!(seq, Sequence(104));
-                        assert_eq!(bytes, &payload[6..]);
-                    }
-                    _ => panic!("unexpected write"),
-                }
-                calls += 1;
-            }).unwrap();
+                    calls += 1;
+                })
+                .unwrap();
             assert_eq!(calls, 2);
             assert_eq!(queue.commit(block), Some(8));
             assert_eq!(queue.free(), 0);
@@ -697,9 +730,21 @@ pub mod reorder {
         #[test]
         fn capacity_failure_preserves_metadata() {
             let mut queue = Reorder::<1>::new(Sequence(10));
-            assert!(queue.record(SackBlock { left: Sequence(12), right: Sequence(14) }, 10));
+            assert!(queue.record(
+                SackBlock {
+                    left: Sequence(12),
+                    right: Sequence(14)
+                },
+                10
+            ));
             let original = queue;
-            assert!(!queue.record(SackBlock { left: Sequence(16), right: Sequence(18) }, 10));
+            assert!(!queue.record(
+                SackBlock {
+                    left: Sequence(16),
+                    right: Sequence(18)
+                },
+                10
+            ));
             assert_eq!(queue, original);
         }
     }
@@ -874,7 +919,10 @@ pub mod lifecycle {
                     return Some(Retransmit::Control { sequence, flag });
                 }
                 if offset < length {
-                    return Some(Retransmit::Data { start, length: offset });
+                    return Some(Retransmit::Data {
+                        start,
+                        length: offset,
+                    });
                 }
             }
             Some(Retransmit::Data { start, length })
@@ -957,11 +1005,17 @@ pub mod lifecycle {
             let mut flight = ControlFlight::default();
             assert!(flight.sent(Sequence(0), Control::Fin));
             let start = Sequence(u32::MAX - 1);
-            assert_eq!(flight.classify(start, 3), Some(Retransmit::Data { start, length: 2 }));
-            assert_eq!(flight.classify(Sequence(0), 1), Some(Retransmit::Control {
-                sequence: Sequence(0),
-                flag: Control::Fin,
-            }));
+            assert_eq!(
+                flight.classify(start, 3),
+                Some(Retransmit::Data { start, length: 2 })
+            );
+            assert_eq!(
+                flight.classify(Sequence(0), 1),
+                Some(Retransmit::Control {
+                    sequence: Sequence(0),
+                    flag: Control::Fin,
+                })
+            );
             assert_eq!(flight.classify(start, 0), None);
             assert_eq!(flight.classify(start, 0x8000_0000), None);
         }
@@ -1173,7 +1227,11 @@ pub mod scoreboard {
     impl<const N: usize> Scoreboard<N> {
         /// Creates an empty scoreboard at the cumulative ACK.
         pub const fn new(base: Sequence) -> Self {
-            Self { base, ranges: [(0, 0); N], used: 0 }
+            Self {
+                base,
+                ranges: [(0, 0); N],
+                used: 0,
+            }
         }
 
         /// Checks whether a block can be inserted without changing metadata.
@@ -1219,10 +1277,12 @@ pub mod scoreboard {
 
         /// Iterates over merged ranges in ascending sequence order.
         pub fn blocks(&self) -> impl ExactSizeIterator<Item = SackBlock> + '_ {
-            self.ranges[..self.used].iter().map(|&(start, end)| SackBlock {
-                left: self.base.advance(start),
-                right: self.base.advance(end),
-            })
+            self.ranges[..self.used]
+                .iter()
+                .map(|&(start, end)| SackBlock {
+                    left: self.base.advance(start),
+                    right: self.base.advance(end),
+                })
         }
 
         /// Returns the length of the contiguous prefix.
@@ -1288,7 +1348,10 @@ pub mod scoreboard {
         fn merge_wrap_trim_and_capacity() {
             let base = Sequence(u32::MAX - 7);
             let mut board = Scoreboard::<2>::new(base);
-            let block = |a, b| SackBlock { left: base.advance(a), right: base.advance(b) };
+            let block = |a, b| SackBlock {
+                left: base.advance(a),
+                right: base.advance(b),
+            };
             assert!(board.insert(block(4, 8), 32));
             assert!(board.insert(block(12, 16), 32));
             let original = board;
@@ -1315,11 +1378,15 @@ pub mod scoreboard {
             assert!(board.insert(block(14, 16), 32));
             assert!(board.insert(block(3, 6), 32));
             assert!(
-                board.blocks().eq([block(2, 6), block(8, 10), block(14, 16)])
+                board
+                    .blocks()
+                    .eq([block(2, 6), block(8, 10), block(14, 16)])
             );
             assert!(board.advance(base.advance(1), 32));
             assert!(
-                board.blocks().eq([block(2, 6), block(8, 10), block(14, 16)])
+                board
+                    .blocks()
+                    .eq([block(2, 6), block(8, 10), block(14, 16)])
             );
             assert!(board.advance(base.advance(16), 31));
             assert_eq!(board.blocks().len(), 0);
@@ -1339,10 +1406,7 @@ pub mod scoreboard {
                     for end in 0..=17 {
                         let candidate = block(start, end);
                         let mut trial = board;
-                        assert_eq!(
-                            board.can_insert(candidate, 16),
-                            trial.insert(candidate, 16)
-                        );
+                        assert_eq!(board.can_insert(candidate, 16), trial.insert(candidate, 16));
                     }
                 }
             }
@@ -1351,7 +1415,13 @@ pub mod scoreboard {
         #[test]
         fn zero_capacity_and_invalid_ranges() {
             let mut board = Scoreboard::<0>::new(Sequence(10));
-            assert!(!board.insert(SackBlock { left: Sequence(11), right: Sequence(12) }, 10));
+            assert!(!board.insert(
+                SackBlock {
+                    left: Sequence(11),
+                    right: Sequence(12)
+                },
+                10
+            ));
             assert!(!board.advance(Sequence(21), 10));
             assert_eq!(board.first_gap(10, 4), Some((Sequence(10), 4)));
         }
@@ -1417,7 +1487,10 @@ pub mod congestion {
                 return;
             }
             if self.window < self.threshold {
-                self.window = self.window.saturating_add(bytes.min(self.mss)).min(0x7fff_ffff);
+                self.window = self
+                    .window
+                    .saturating_add(bytes.min(self.mss))
+                    .min(0x7fff_ffff);
             } else {
                 self.credit = self.credit.saturating_add(bytes.min(self.window));
                 if self.credit >= self.window {
@@ -1553,7 +1626,10 @@ pub mod congestion {
 
 /// Established TCP sender accounting, independent of payload storage and I/O.
 pub mod sender {
-    use super::{congestion::Reno, retransmission::Tracker, scoreboard::Scoreboard, SackBlock, SendWindow, Sequence, RttEstimator, RetransmissionTimer};
+    use super::{
+        RetransmissionTimer, RttEstimator, SackBlock, SendWindow, Sequence, congestion::Reno,
+        retransmission::Tracker, scoreboard::Scoreboard,
+    };
 
     /// Coordinates flow control, congestion control and outstanding sequence space.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1590,7 +1666,14 @@ pub mod sender {
             if self.finished || self.control.pending().is_some() {
                 return 0;
             }
-            self.window.available().min(self.congestion.window().saturating_sub(self.window.outstanding())).min(self.mss)
+            self.window
+                .available()
+                .min(
+                    self.congestion
+                        .window()
+                        .saturating_sub(self.window.outstanding()),
+                )
+                .min(self.mss)
         }
 
         /// Returns the first unacknowledged sequence number.
@@ -1648,7 +1731,11 @@ pub mod sender {
 
         /// Commits a standalone SYN or FIN after successful output.
         /// Control transmission requires an empty data flight.
-        pub fn sent_control(&mut self, flag: super::lifecycle::Control, now: u64) -> Option<Sequence> {
+        pub fn sent_control(
+            &mut self,
+            flag: super::lifecycle::Control,
+            now: u64,
+        ) -> Option<Sequence> {
             if self.finished || self.outstanding() != 0 {
                 return None;
             }
@@ -1664,7 +1751,11 @@ pub mod sender {
         }
 
         /// Classifies an outstanding retransmission without accessing payload storage.
-        pub fn classify_retransmission(&self, start: Sequence, length: u32) -> Option<super::lifecycle::Retransmit> {
+        pub fn classify_retransmission(
+            &self,
+            start: Sequence,
+            length: u32,
+        ) -> Option<super::lifecycle::Retransmit> {
             let offset = self.unacknowledged().distance_to(start);
             if offset >= self.outstanding() || length > self.outstanding() - offset {
                 return None;
@@ -1807,10 +1898,13 @@ pub mod sender {
             let mut sender = Sender::<2>::new(start, 4000, 1000).unwrap();
             assert_eq!(sender.sent_control(Control::Syn, 10), Some(start));
             assert_eq!(sender.available(), 0);
-            assert_eq!(sender.classify_retransmission(start, 1), Some(Retransmit::Control {
-                sequence: start,
-                flag: Control::Syn,
-            }));
+            assert_eq!(
+                sender.classify_retransmission(start, 1),
+                Some(Retransmit::Control {
+                    sequence: start,
+                    flag: Control::Syn,
+                })
+            );
             assert!(sender.acknowledge(Sequence(0), 20).is_some());
             assert_eq!(sender.sent_control(Control::Fin, 30), Some(Sequence(0)));
             assert!(sender.acknowledge(Sequence(1), 40).is_some());
@@ -1897,10 +1991,16 @@ pub mod sender {
             let before = sender;
             assert_eq!(sender.acknowledge(start.advance(2001), 20), None);
             assert_eq!(sender, before);
-            assert_eq!(sender.acknowledge(start.advance(1000), 20), Some((1000, None)));
+            assert_eq!(
+                sender.acknowledge(start.advance(1000), 20),
+                Some((1000, None))
+            );
             assert_eq!(sender.timeout(), Some((start.advance(1000), 1000)));
             assert_eq!(sender.available(), 0);
-            assert_eq!(sender.acknowledge(start.advance(2000), 30), Some((1000, None)));
+            assert_eq!(
+                sender.acknowledge(start.advance(2000), 30),
+                Some((1000, None))
+            );
             assert_eq!(sender.available(), 1000);
         }
     }
@@ -1908,7 +2008,7 @@ pub mod sender {
 
 /// Established connection data path, independent of packet storage and I/O.
 pub mod connection {
-    use super::{reorder::ReceiveQueue, sender::Sender, SackBlock, Sequence};
+    use super::{SackBlock, Sequence, reorder::ReceiveQueue, sender::Sender};
 
     /// Coordinates established TCP send and receive sequence spaces.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2022,7 +2122,8 @@ pub mod connection {
         /// Updates persist scheduling from the validated peer window and
         /// the external provider's pending-data state.
         pub fn observe_persist(&mut self, now: u64, closed: bool, pending: bool) {
-            self.persist.observe(now, closed, pending, self.sender.rto());
+            self.persist
+                .observe(now, closed, pending, self.sender.rto());
         }
 
         /// Synchronizes persist scheduling with the actual sender window.
@@ -2061,7 +2162,11 @@ pub mod connection {
             if !self.probe_due(now) || self.sender.window_open() || self.sender.control_pending() {
                 return None;
             }
-            Some(self.sender.outstanding_probe().unwrap_or_else(|| self.sender.next()))
+            Some(
+                self.sender
+                    .outstanding_probe()
+                    .unwrap_or_else(|| self.sender.next()),
+            )
         }
 
         /// Commits a successfully transmitted probe and advances persist scheduling.
@@ -2094,7 +2199,9 @@ pub mod connection {
             if self.deadline().is_some() || self.persist_deadline().is_some() {
                 return super::keepalive::Action::Wait;
             }
-            self.keepalive.as_ref().map_or(super::keepalive::Action::Wait, |policy| policy.poll(now))
+            self.keepalive
+                .as_ref()
+                .map_or(super::keepalive::Action::Wait, |policy| policy.poll(now))
         }
 
         /// Counts a successfully transmitted keepalive probe.
@@ -2102,7 +2209,9 @@ pub mod connection {
             if self.poll_keepalive(now) != super::keepalive::Action::Probe {
                 return false;
             }
-            self.keepalive.as_mut().is_some_and(|policy| policy.transmitted(now))
+            self.keepalive
+                .as_mut()
+                .is_some_and(|policy| policy.transmitted(now))
         }
 
         /// Returns the earliest scheduled deadline among enabled timers.
@@ -2115,7 +2224,9 @@ pub mod connection {
                 self.deadline()
             };
             let idle = if retransmission.is_none() && persist.is_none() {
-                self.keepalive.as_ref().map(super::keepalive::Keepalive::deadline)
+                self.keepalive
+                    .as_ref()
+                    .map(super::keepalive::Keepalive::deadline)
             } else {
                 None
             };
@@ -2318,13 +2429,23 @@ pub mod connection {
             lifecycle.transition(Event::SynAck, 1).unwrap();
             assert_eq!(connection.sent(1, 2), Some(Sequence(10)));
             let before = connection;
-            assert_eq!(connection.sent_control_with_lifecycle(&mut lifecycle, Event::Close, 3), None);
+            assert_eq!(
+                connection.sent_control_with_lifecycle(&mut lifecycle, Event::Close, 3),
+                None
+            );
             assert_eq!(connection, before);
             assert_eq!(lifecycle.state(), State::Established);
             assert!(connection.acknowledge(Sequence(11), 4).is_some());
-            assert_eq!(connection.sent_control_with_lifecycle(&mut lifecycle, Event::Close, 5), Some(Sequence(11)));
+            assert_eq!(
+                connection.sent_control_with_lifecycle(&mut lifecycle, Event::Close, 5),
+                Some(Sequence(11))
+            );
             assert_eq!(lifecycle.state(), State::FinWait1);
-            assert!(connection.acknowledge_with_lifecycle(&mut lifecycle, Sequence(12), 6).is_some());
+            assert!(
+                connection
+                    .acknowledge_with_lifecycle(&mut lifecycle, Sequence(12), 6)
+                    .is_some()
+            );
             assert_eq!(lifecycle.state(), State::FinWait2);
         }
 
@@ -2339,12 +2460,22 @@ pub mod connection {
             lifecycle.transition(Event::Connect, 0).unwrap();
             lifecycle.transition(Event::SynAck, 1).unwrap();
             lifecycle.transition(Event::Close, 2).unwrap();
-            assert_eq!(connection.sender().sent_control(Control::Fin, 2), Some(Sequence(10)));
+            assert_eq!(
+                connection.sender().sent_control(Control::Fin, 2),
+                Some(Sequence(10))
+            );
             let before = connection;
-            assert_eq!(connection.acknowledge_with_lifecycle(&mut lifecycle, Sequence(12), 3), None);
+            assert_eq!(
+                connection.acknowledge_with_lifecycle(&mut lifecycle, Sequence(12), 3),
+                None
+            );
             assert_eq!(connection, before);
             assert_eq!(lifecycle.state(), State::FinWait1);
-            assert!(connection.acknowledge_with_lifecycle(&mut lifecycle, Sequence(11), 4).is_some());
+            assert!(
+                connection
+                    .acknowledge_with_lifecycle(&mut lifecycle, Sequence(11), 4)
+                    .is_some()
+            );
             assert_eq!(lifecycle.state(), State::FinWait2);
             assert!(connection.send_drained());
         }
@@ -2354,23 +2485,27 @@ pub mod connection {
             use super::super::lifecycle::{Control, Retransmit};
 
             let mut connection =
-                Connection::<2, 2>::established(Sequence(10), Sequence(100), 0, 8, 1000)
-                    .unwrap();
-            assert_eq!(connection.sender().sent_control(Control::Fin, 0), Some(Sequence(10)));
+                Connection::<2, 2>::established(Sequence(10), Sequence(100), 0, 8, 1000).unwrap();
+            assert_eq!(
+                connection.sender().sent_control(Control::Fin, 0),
+                Some(Sequence(10))
+            );
             connection.observe_persist(0, true, true);
             assert_eq!(connection.plan_probe(1000), None);
             assert_eq!(connection.next_deadline(), Some(1000));
-            assert_eq!(connection.poll_retransmit(1000), Some(Retransmit::Control {
-                sequence: Sequence(10),
-                flag: Control::Fin,
-            }));
+            assert_eq!(
+                connection.poll_retransmit(1000),
+                Some(Retransmit::Control {
+                    sequence: Sequence(10),
+                    flag: Control::Fin,
+                })
+            );
         }
 
         #[test]
         fn persist_probe_suppresses_competing_retransmission() {
             let mut connection =
-                Connection::<2, 2>::established(Sequence(10), Sequence(100), 0, 8, 1000)
-                    .unwrap();
+                Connection::<2, 2>::established(Sequence(10), Sequence(100), 0, 8, 1000).unwrap();
             connection.observe_persist(0, true, true);
             assert_eq!(connection.plan_probe(999), None);
             assert_eq!(connection.plan_probe(1000), Some(Sequence(10)));
@@ -2399,7 +2534,10 @@ pub mod connection {
             lifecycle.transition(Event::SynAck, 1).unwrap();
             lifecycle.transition(Event::Close, 2).unwrap();
             lifecycle.transition(Event::FinAck, 3).unwrap();
-            assert_eq!(connection.next_deadline_with_lifecycle(&lifecycle), Some(120_003));
+            assert_eq!(
+                connection.next_deadline_with_lifecycle(&lifecycle),
+                Some(120_003)
+            );
             assert!(lifecycle.poll(120_003));
             assert_eq!(connection.next_deadline_with_lifecycle(&lifecycle), None);
         }
@@ -2430,8 +2568,7 @@ pub mod connection {
         #[test]
         fn persist_does_not_change_send_sequence_or_rto() {
             let mut connection =
-                Connection::<2, 2>::established(Sequence(10), Sequence(100), 0, 8, 1000)
-                    .unwrap();
+                Connection::<2, 2>::established(Sequence(10), Sequence(100), 0, 8, 1000).unwrap();
             assert_eq!(connection.send_allowance(), 0);
             connection.observe_persist(10, true, true);
             assert_eq!(connection.persist_deadline(), Some(1010));
@@ -2451,15 +2588,24 @@ pub mod connection {
             let mut connection =
                 Connection::<2, 2>::established(Sequence(10), Sequence(100), 4096, 8, 1000)
                     .unwrap();
-            assert_eq!(connection.receive_at(Sequence(100), &[1], 10, |_, _| true), Some(1));
+            assert_eq!(
+                connection.receive_at(Sequence(100), &[1], 10, |_, _| true),
+                Some(1)
+            );
             assert_eq!(connection.ack_deadline(), Some(50));
             assert!(!connection.ack_due(49));
             assert!(connection.ack_due(50));
             connection.ack_transmitted();
-            assert_eq!(connection.receive_at(Sequence(103), &[4], 60, |_, _| true), Some(0));
+            assert_eq!(
+                connection.receive_at(Sequence(103), &[4], 60, |_, _| true),
+                Some(0)
+            );
             assert!(connection.ack_due(60));
             connection.ack_transmitted();
-            assert_eq!(connection.receive_at(Sequence(101), &[2, 3], 61, |_, _| true), Some(3));
+            assert_eq!(
+                connection.receive_at(Sequence(101), &[2, 3], 61, |_, _| true),
+                Some(3)
+            );
             assert!(connection.ack_due(61));
             assert_eq!(connection.acknowledgment(), Sequence(104));
         }
@@ -2478,7 +2624,10 @@ pub mod connection {
             assert_eq!(connection.acknowledgment(), Sequence(102));
             assert_eq!(connection.poll_timeout(1009), None);
             assert_eq!(connection.poll_timeout(1010), Some((Sequence(10), 1000)));
-            assert_eq!(connection.acknowledge(Sequence(1010), 1020), Some((1000, None)));
+            assert_eq!(
+                connection.acknowledge(Sequence(1010), 1020),
+                Some((1000, None))
+            );
             assert_eq!(connection.deadline(), None);
             assert_eq!(connection.acknowledgment(), Sequence(102));
         }
@@ -2489,12 +2638,21 @@ pub mod connection {
                 Connection::<2, 2>::established(Sequence(10), Sequence(100), 4096, 8, 1000)
                     .unwrap();
             let original = connection;
-            assert_eq!(connection.receive(Sequence(100), &[1, 2], |_, _| false), None);
+            assert_eq!(
+                connection.receive(Sequence(100), &[1, 2], |_, _| false),
+                None
+            );
             assert_eq!(connection, original);
-            assert_eq!(connection.receive(Sequence(104), &[5, 6], |_, _| true), Some(0));
+            assert_eq!(
+                connection.receive(Sequence(104), &[5, 6], |_, _| true),
+                Some(0)
+            );
             assert_eq!(connection.acknowledgment(), Sequence(100));
             assert_eq!(connection.sacks().len(), 1);
-            assert_eq!(connection.receive(Sequence(100), &[1, 2, 3, 4], |_, _| true), Some(6));
+            assert_eq!(
+                connection.receive(Sequence(100), &[1, 2, 3, 4], |_, _| true),
+                Some(6)
+            );
             assert_eq!(connection.acknowledgment(), Sequence(106));
             assert_eq!(connection.receive_window(), 2);
             assert!(connection.release(6));
@@ -2838,21 +2996,29 @@ impl<'a> TcpOption<'a> {
         let decoded = match self {
             Self::End => DecodedOption::End,
             Self::NoOperation => DecodedOption::NoOperation,
-            Self::Data { kind: 2, data: [a, b] } => {
-                DecodedOption::MaximumSegmentSize(u16::from_be_bytes([*a, *b]))
-            }
-            Self::Data { kind: 3, data: [scale] } => DecodedOption::WindowScale(*scale),
+            Self::Data {
+                kind: 2,
+                data: [a, b],
+            } => DecodedOption::MaximumSegmentSize(u16::from_be_bytes([*a, *b])),
+            Self::Data {
+                kind: 3,
+                data: [scale],
+            } => DecodedOption::WindowScale(*scale),
             Self::Data { kind: 4, data: [] } => DecodedOption::SackPermitted,
-            Self::Data { kind: 5, data }
-                if !data.is_empty() && data.len().is_multiple_of(8) =>
-            {
+            Self::Data { kind: 5, data } if !data.is_empty() && data.len().is_multiple_of(8) => {
                 DecodedOption::Sack(data)
             }
-            Self::Data { kind: 8, data: [a, b, c, d, e, f, g, h] } => DecodedOption::Timestamp(
+            Self::Data {
+                kind: 8,
+                data: [a, b, c, d, e, f, g, h],
+            } => DecodedOption::Timestamp(
                 u32::from_be_bytes([*a, *b, *c, *d]),
                 u32::from_be_bytes([*e, *f, *g, *h]),
             ),
-            Self::Data { kind: 2 | 3 | 4 | 5 | 8, .. } => return Err(OptionError::Length),
+            Self::Data {
+                kind: 2 | 3 | 4 | 5 | 8,
+                ..
+            } => return Err(OptionError::Length),
             other => DecodedOption::Unknown(other),
         };
         Ok(decoded)
@@ -2931,7 +3097,10 @@ impl<'a> OptionWriter<'a> {
         };
         target[0] = 5;
         target[1] = length as u8;
-        for (block, bytes) in blocks.iter().zip(target[2..].as_chunks_mut::<8>().0.iter_mut()) {
+        for (block, bytes) in blocks
+            .iter()
+            .zip(target[2..].as_chunks_mut::<8>().0.iter_mut())
+        {
             bytes[..4].copy_from_slice(&block.left.0.to_be_bytes());
             bytes[4..].copy_from_slice(&block.right.0.to_be_bytes());
         }
@@ -3439,10 +3608,22 @@ mod tests {
         let options = writer.finish().unwrap();
         assert_eq!(options.len(), 32);
         let mut iter = TcpOptions { remaining: options };
-        assert_eq!(iter.next().unwrap().unwrap().decode(), Ok(DecodedOption::MaximumSegmentSize(1460)));
-        assert_eq!(iter.next().unwrap().unwrap().decode(), Ok(DecodedOption::WindowScale(7)));
-        assert_eq!(iter.next().unwrap().unwrap().decode(), Ok(DecodedOption::SackPermitted));
-        assert_eq!(iter.next().unwrap().unwrap().decode(), Ok(DecodedOption::Timestamp(42, 17)));
+        assert_eq!(
+            iter.next().unwrap().unwrap().decode(),
+            Ok(DecodedOption::MaximumSegmentSize(1460))
+        );
+        assert_eq!(
+            iter.next().unwrap().unwrap().decode(),
+            Ok(DecodedOption::WindowScale(7))
+        );
+        assert_eq!(
+            iter.next().unwrap().unwrap().decode(),
+            Ok(DecodedOption::SackPermitted)
+        );
+        assert_eq!(
+            iter.next().unwrap().unwrap().decode(),
+            Ok(DecodedOption::Timestamp(42, 17))
+        );
         let DecodedOption::Sack(data) = iter.next().unwrap().unwrap().decode().unwrap() else {
             panic!("expected SACK");
         };
@@ -3641,18 +3822,30 @@ mod tests {
             (2, &[5, 180][..], DecodedOption::MaximumSegmentSize(1460)),
             (3, &[7][..], DecodedOption::WindowScale(7)),
             (4, &[][..], DecodedOption::SackPermitted),
-            (8, &[0, 0, 0, 1, 0, 0, 0, 2][..], DecodedOption::Timestamp(1, 2)),
+            (
+                8,
+                &[0, 0, 0, 1, 0, 0, 0, 2][..],
+                DecodedOption::Timestamp(1, 2),
+            ),
         ] {
             assert_eq!(TcpOption::Data { kind, data }.decode(), Ok(expected));
         }
         let data = [0; 8];
         assert_eq!(
-            TcpOption::Data { kind: 5, data: &data }.decode(),
+            TcpOption::Data {
+                kind: 5,
+                data: &data
+            }
+            .decode(),
             Ok(DecodedOption::Sack(&data))
         );
         for kind in [2, 3, 4, 5, 8] {
             assert_eq!(
-                TcpOption::Data { kind, data: &[0; 3] }.decode(),
+                TcpOption::Data {
+                    kind,
+                    data: &[0; 3]
+                }
+                .decode(),
                 Err(OptionError::Length)
             );
         }
