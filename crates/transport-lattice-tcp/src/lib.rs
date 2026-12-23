@@ -1901,6 +1901,27 @@ pub mod connection {
             })
         }
 
+        /// Commits a standalone control transmission and its lifecycle transition.
+        /// Call only after the provider has successfully transmitted the flag.
+        pub fn sent_control_with_lifecycle(
+            &mut self,
+            lifecycle: &mut super::lifecycle::TimedState,
+            event: super::lifecycle::Event,
+            now: u64,
+        ) -> Option<Sequence> {
+            use super::lifecycle::{Action, Control};
+            let mut next = *lifecycle;
+            let flag = match next.transition(event, now)? {
+                Action::Syn | Action::SynAck => Control::Syn,
+                Action::FinAck => Control::Fin,
+                _ => return None,
+            };
+            let sequence = self.sender.sent_control(flag, now)?;
+            *lifecycle = next;
+            self.sync_persist(now, false);
+            Some(sequence)
+        }
+
         /// Applies an ACK and its control transition atomically.
         /// The lifecycle must describe the same connection as this data path.
         pub fn acknowledge_with_lifecycle(
@@ -2192,6 +2213,28 @@ pub mod connection {
             assert_eq!(connection.persist_deadline(), None);
             connection.sync_persist(900, true);
             assert!(connection.persist_deadline().is_some());
+        }
+
+        #[test]
+        fn control_send_commits_lifecycle_only_when_sender_accepts() {
+            use super::super::lifecycle::{Event, State, TimedState};
+
+            let mut connection =
+                Connection::<2, 2>::established(Sequence(10), Sequence(100), 4096, 8, 1000)
+                    .unwrap();
+            let mut lifecycle = TimedState::new(120_000).unwrap();
+            lifecycle.transition(Event::Connect, 0).unwrap();
+            lifecycle.transition(Event::SynAck, 1).unwrap();
+            assert_eq!(connection.sent(1, 2), Some(Sequence(10)));
+            let before = connection;
+            assert_eq!(connection.sent_control_with_lifecycle(&mut lifecycle, Event::Close, 3), None);
+            assert_eq!(connection, before);
+            assert_eq!(lifecycle.state(), State::Established);
+            assert!(connection.acknowledge(Sequence(11), 4).is_some());
+            assert_eq!(connection.sent_control_with_lifecycle(&mut lifecycle, Event::Close, 5), Some(Sequence(11)));
+            assert_eq!(lifecycle.state(), State::FinWait1);
+            assert!(connection.acknowledge_with_lifecycle(&mut lifecycle, Sequence(12), 6).is_some());
+            assert_eq!(lifecycle.state(), State::FinWait2);
         }
 
         #[test]
