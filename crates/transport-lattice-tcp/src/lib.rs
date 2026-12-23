@@ -1450,6 +1450,11 @@ pub mod sender {
             self.window.outstanding()
         }
 
+        /// Whether the peer advertises a nonzero window.
+        pub const fn window_open(&self) -> bool {
+            self.window.advertised != 0
+        }
+
         /// Plans a one-byte retransmission for a persist probe.
         /// New data probes require separate sequence accounting.
         pub fn outstanding_probe(&self) -> Option<Sequence> {
@@ -1714,6 +1719,9 @@ pub mod connection {
 
         /// Polls retransmission recovery without accessing a system clock.
         pub fn poll_timeout(&mut self, now: u64) -> Option<(Sequence, u32)> {
+            if self.persist_deadline().is_some() && !self.sender.window_open() {
+                return None;
+            }
             self.sender.poll_timeout(now)
         }
 
@@ -1731,6 +1739,22 @@ pub mod connection {
         /// Indicates whether the provider should transmit a zero-window probe.
         pub fn probe_due(&self, now: u64) -> bool {
             self.persist.due(now)
+        }
+
+        /// Plans a due probe without changing sequence accounting or timers.
+        pub fn plan_probe(&self, now: u64) -> Option<Sequence> {
+            if !self.probe_due(now) || self.sender.window_open() {
+                return None;
+            }
+            Some(self.sender.outstanding_probe().unwrap_or_else(|| self.sender.next()))
+        }
+
+        /// Commits a successfully transmitted probe and advances persist scheduling.
+        pub fn commit_probe(&mut self, now: u64) -> Option<Sequence> {
+            self.plan_probe(now)?;
+            let sequence = self.sender.commit_probe(now)?;
+            self.persist.transmitted(now);
+            Some(sequence)
         }
 
         /// Advances probe scheduling only after successful transmission.
@@ -1769,8 +1793,12 @@ pub mod connection {
         /// Returns the earliest scheduled deadline among enabled timers.
         /// Immediate ACK requests are queried separately with ack_due.
         pub fn next_deadline(&self) -> Option<u64> {
-            let retransmission = self.deadline();
             let persist = self.persist_deadline();
+            let retransmission = if persist.is_some() && !self.sender.window_open() {
+                None
+            } else {
+                self.deadline()
+            };
             let idle = if retransmission.is_none() && persist.is_none() {
                 self.keepalive.as_ref().map(super::keepalive::Keepalive::deadline)
             } else {
@@ -1885,6 +1913,25 @@ pub mod connection {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn persist_probe_suppresses_competing_retransmission() {
+            let mut connection =
+                Connection::<2, 2>::established(Sequence(10), Sequence(100), 0, 8, 1000)
+                    .unwrap();
+            connection.observe_persist(0, true, true);
+            assert_eq!(connection.plan_probe(999), None);
+            assert_eq!(connection.plan_probe(1000), Some(Sequence(10)));
+            assert_eq!(connection.commit_probe(1000), Some(Sequence(10)));
+            assert_eq!(connection.poll_timeout(2000), None);
+            assert_eq!(connection.next_deadline(), Some(3000));
+            assert_eq!(connection.commit_probe(3000), Some(Sequence(10)));
+            assert_eq!(connection.sender().outstanding(), 1);
+            assert!(connection.sender().advertise(4096, 0));
+            connection.observe_persist(3001, false, true);
+            assert_eq!(connection.plan_probe(3001), None);
+            assert_eq!(connection.poll_timeout(3001), Some((Sequence(10), 1)));
+        }
 
         #[test]
         fn lifecycle_deadline_participates_in_scheduling() {
