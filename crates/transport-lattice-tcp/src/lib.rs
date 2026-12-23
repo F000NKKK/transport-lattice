@@ -1456,6 +1456,27 @@ pub mod sender {
             (self.outstanding() != 0).then(|| self.unacknowledged())
         }
 
+        /// Records a successfully transmitted one-byte zero-window probe.
+        /// Existing flight is retransmitted without reserving new sequence space.
+        /// An empty flight reserves exactly one byte despite the closed window.
+        pub fn commit_probe(&mut self, now: u64) -> Option<Sequence> {
+            if self.window.advertised != 0 {
+                return None;
+            }
+            if self.outstanding() != 0 {
+                return self.tracker.retransmit(1).map(|(start, _)| start);
+            }
+            let start = self.window.next();
+            if !self.tracker.sent(start, 1, now) {
+                return None;
+            }
+            self.window.next = start.advance(1);
+            // Persist probes must not contribute ambiguous RTT samples.
+            let _ = self.tracker.retransmit(1);
+            self.timer.arm(now, &self.rtt);
+            Some(start)
+        }
+
         /// Records a committed transmission without owning or copying its payload.
         pub fn sent(&mut self, length: u32, now: u64) -> Option<Sequence> {
             if length == 0 || length > self.available() {
@@ -1550,6 +1571,22 @@ pub mod sender {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn new_probe_reserves_only_one_byte_across_wrap() {
+            let start = Sequence(u32::MAX);
+            let mut sender = Sender::<2>::new(start, 0, 1000).unwrap();
+            assert_eq!(sender.commit_probe(10), Some(start));
+            assert_eq!(sender.next(), Sequence(0));
+            assert_eq!(sender.commit_probe(20), Some(start));
+            assert_eq!(sender.outstanding(), 1);
+            assert_eq!(sender.acknowledge(Sequence(0), 30), Some((1, None)));
+            assert_eq!(sender.outstanding(), 0);
+            assert!(sender.advertise(1000, 0));
+            let before = sender;
+            assert_eq!(sender.commit_probe(40), None);
+            assert_eq!(sender, before);
+        }
 
         #[test]
         fn outstanding_probe_tracks_cumulative_ack_without_mutation() {
