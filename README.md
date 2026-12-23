@@ -23,7 +23,7 @@
 Typed transport protocols and runtime-independent socket contracts. The workspace
 contains TCP/UDP structural packet views, validated port ranges, and concrete-future
 provider traits. Native providers use OS TCP/UDP sockets and report UDP truncation;
-shared checksum helpers use IP Lattice 0.1.0, including segmented input without flattening.
+shared checksum helpers use IP Lattice 0.3.0, including segmented input without flattening.
 Userspace transport state machines are not implemented.
 `tcp::TcpSegment<B>` and `udp::UdpDatagram<B>` retain the caller's byte owner,
 borrow the existing structural views, and return the original owner on error.

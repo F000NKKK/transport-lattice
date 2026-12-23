@@ -93,9 +93,9 @@ def violations(metadata):
                         or dep.get("registry") is not None):
                     errors.append(f"{name}: Async must use the canonical crates.io {FOUNDATION_VERSION} release")
             if other == "ip-lattice-model":
-                if (dep.get("source") != REGISTRY_SOURCE or dep.get("req") != "=0.1.0"
+                if (dep.get("source") != REGISTRY_SOURCE or dep.get("req") != "=0.3.0"
                         or dep.get("path") is not None or dep.get("registry") is not None):
-                    errors.append(f"{name}: IP Model must use canonical crates.io 0.1.0")
+                    errors.append(f"{name}: IP Model must use canonical crates.io 0.3.0")
             expected = DEP_FEATURES.get((name, key), set())
             if set(dep["features"]) != expected:
                 errors.append(f"{name}: unexpected feature requests on {other}")
@@ -114,13 +114,13 @@ def violations(metadata):
 
 
 def resolved_violations(metadata):
-    """Check that the resolved graph contains only published 0.5 foundations."""
+    """Check canonical published IP, Async and Materia foundations."""
     errors = []
     by_name = {}
     for package in metadata["packages"]:
         name = package["name"]
         if name == "ip-lattice" or name.startswith("ip-lattice-"):
-            version = "0.1.0"
+            version = "0.3.0"
         elif (name == ASYNC or name.startswith(ASYNC + "-")
               or name == "mem-materia" or name.startswith("mem-materia-")):
             version = FOUNDATION_VERSION
@@ -142,8 +142,8 @@ def resolved_fixture():
         {"name": name, "version": FOUNDATION_VERSION, "source": REGISTRY_SOURCE,
          "id": name + "@" + FOUNDATION_VERSION}
         for name in (ASYNC, ASYNC + "-core", "mem-materia-core")
-    ] + [{"name": "ip-lattice-model", "version": "0.1.0", "source": REGISTRY_SOURCE,
-          "id": "ip-lattice-model@0.1.0"}]}
+    ] + [{"name": "ip-lattice-model", "version": "0.3.0", "source": REGISTRY_SOURCE,
+          "id": "ip-lattice-model@0.3.0"}]}
 
 
 def fixture():
@@ -157,7 +157,7 @@ def fixture():
                  "uses_default_features": (name, edge(dep, cfg, opt, kind)) not in NO_DEFAULTS,
                  "path": str(ROOT / "crates" / dep) if dep in POLICY else None,
                  "source": REGISTRY_SOURCE if dep in (ASYNC, "ip-lattice-model") else None,
-                 "req": ASYNC_REQUIREMENT if dep == ASYNC else "=0.1.0" if dep == "ip-lattice-model" else "*",
+                 "req": ASYNC_REQUIREMENT if dep == ASYNC else "=0.3.0" if dep == "ip-lattice-model" else "*",
                  "registry": None}
                 for dep, cfg, opt, kind in sorted(edges, key=repr)
             ],
@@ -255,8 +255,8 @@ class BoundaryTests(unittest.TestCase):
         for field, value in (
             ("source", "git+https://github.com/F000NKKK/async-lattice"),
             ("source", "registry+https://example.invalid/index"),
-            ("req", "^0.1.0"),
-            ("req", "=0.3.0"),
+            ("req", "^0.3.0"),
+            ("req", "=0.1.0"),
             ("req", "^0.5.0"),
             ("path", "/tmp/async-lattice"),
             ("registry", "https://example.invalid/index"),
@@ -287,9 +287,9 @@ class BoundaryTests(unittest.TestCase):
         ip = next(p for p in data["packages"] if p["name"] == "ip-lattice-model")
         data["packages"].append(dict(ip, source="git+https://github.com/F000NKKK/ip-lattice"))
         errors = resolved_violations(data)
-        self.assertTrue(any("expected registry 0.1.0" in e for e in errors))
+        self.assertTrue(any("expected registry 0.3.0" in e for e in errors))
         self.assertTrue(any("multiple resolved identities" in e for e in errors))
-        self.dependency(MODEL, "ip-lattice-model")["req"] = "^0.1.0"
+        self.dependency(MODEL, "ip-lattice-model")["req"] = "^0.3.0"
         self.assertTrue(any("IP Model must use canonical" in e for e in violations(self.data)))
 
     def test_native_selector(self):
