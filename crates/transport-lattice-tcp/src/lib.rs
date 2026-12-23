@@ -782,6 +782,25 @@ pub mod lifecycle {
         Fin,
     }
 
+    /// Typed retransmission request, separating payload from control sequence space.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Retransmit {
+        /// Retransmit a range from caller-owned payload storage.
+        Data {
+            /// First sequence number.
+            start: super::Sequence,
+            /// Number of payload bytes.
+            length: u32,
+        },
+        /// Retransmit a sequence-consuming control flag without payload.
+        Control {
+            /// Original control sequence number.
+            sequence: super::Sequence,
+            /// Flag to transmit.
+            flag: Control,
+        },
+    }
+
     /// Tracks a committed SYN or FIN independently of payload storage.
     #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
     pub struct ControlFlight {
@@ -803,6 +822,25 @@ pub mod lifecycle {
         /// Returns the outstanding control flag and its original sequence.
         pub const fn pending(&self) -> Option<(super::Sequence, Control)> {
             self.pending
+        }
+
+        /// Classifies a retransmission range, splitting it before a control byte.
+        /// The caller supplies a validated outstanding range shorter than half
+        /// the sequence space.
+        pub fn classify(&self, start: super::Sequence, length: u32) -> Option<Retransmit> {
+            if length == 0 || length >= 0x8000_0000 {
+                return None;
+            }
+            if let Some((sequence, flag)) = self.pending {
+                let offset = start.distance_to(sequence);
+                if offset == 0 {
+                    return Some(Retransmit::Control { sequence, flag });
+                }
+                if offset < length {
+                    return Some(Retransmit::Data { start, length: offset });
+                }
+            }
+            Some(Retransmit::Data { start, length })
         }
 
         /// Accepts the exact acknowledgment of the control byte.
@@ -874,6 +912,22 @@ pub mod lifecycle {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn retransmission_splits_payload_before_wrapped_fin() {
+            use super::super::Sequence;
+
+            let mut flight = ControlFlight::default();
+            assert!(flight.sent(Sequence(0), Control::Fin));
+            let start = Sequence(u32::MAX - 1);
+            assert_eq!(flight.classify(start, 3), Some(Retransmit::Data { start, length: 2 }));
+            assert_eq!(flight.classify(Sequence(0), 1), Some(Retransmit::Control {
+                sequence: Sequence(0),
+                flag: Control::Fin,
+            }));
+            assert_eq!(flight.classify(start, 0), None);
+            assert_eq!(flight.classify(start, 0x8000_0000), None);
+        }
 
         #[test]
         fn control_flight_wrap_and_retransmission() {
