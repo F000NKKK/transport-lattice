@@ -1,0 +1,35 @@
+name: Performance
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'benchmarks/**'
+      - '.github/workflows/performance.yml'
+permissions:
+  contents: read
+jobs:
+  codecs:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100"
+      - name: Record CPU
+        run: lscpu
+      - name: Compare checked TCP and UDP packet verification
+        run: |
+          set -o pipefail
+          cargo run --release --manifest-path benchmarks/codecs/Cargo.toml | tee performance.csv
+      - uses: actions/upload-artifact@v4
+        with:
+          name: codecs-${{ matrix.os }}
+          path: performance.csv

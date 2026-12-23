@@ -1,0 +1,60 @@
+use ip_lattice_model::Ipv4Address;
+use smoltcp::wire::{IpAddress, TcpPacket, UdpPacket};
+use std::{hint::black_box, time::Instant};
+use transport_lattice_tcp::{TcpSegmentRef, update_checksum_ipv4 as tcp_update};
+use transport_lattice_udp::{UdpDatagramRef, update_checksum_ipv4 as udp_update};
+
+fn measure(mut operation: impl FnMut() -> bool) -> f64 {
+    for _ in 0..10_000 {
+        assert!(black_box(operation()));
+    }
+    let iterations = 200_000;
+    let mut samples = [0.0; 5];
+    for sample in &mut samples {
+        let start = Instant::now();
+        for _ in 0..iterations {
+            black_box(operation());
+        }
+        *sample = start.elapsed().as_secs_f64() * 1e9 / f64::from(iterations);
+    }
+    samples.sort_by(f64::total_cmp);
+    samples[2]
+}
+
+fn main() {
+    let src = Ipv4Address::new(192, 0, 2, 1);
+    let dst = Ipv4Address::new(198, 51, 100, 2);
+    let sm_src = IpAddress::v4(192, 0, 2, 1);
+    let sm_dst = IpAddress::v4(198, 51, 100, 2);
+    println!("protocol,wire_bytes,offset,implementation,ns_per_packet");
+    for size in [64usize, 128, 256, 512, 1500, 9000, 65515] {
+        for offset in [0usize, 1] {
+            let mut storage = vec![0x5a; size + offset];
+            let bytes = &mut storage[offset..];
+            bytes[..20].fill(0);
+            bytes[0..2].copy_from_slice(&1234u16.to_be_bytes());
+            bytes[2..4].copy_from_slice(&443u16.to_be_bytes());
+            bytes[4..6].copy_from_slice(&(size as u16).to_be_bytes());
+            assert!(udp_update(bytes, src, dst));
+            let bytes: &[u8] = bytes;
+            let lattice = || UdpDatagramRef::parse(black_box(bytes)).unwrap().verify_ipv4(src, dst);
+            let smol = || UdpPacket::new_checked(black_box(bytes)).unwrap().verify_checksum(&sm_src, &sm_dst);
+            assert!(lattice() && smol());
+            println!("udp,{size},{offset},lattice,{:.3}", measure(lattice));
+            println!("udp,{size},{offset},smoltcp,{:.3}", measure(smol));
+
+            let bytes = &mut storage[offset..];
+            bytes[..20].fill(0);
+            bytes[0..2].copy_from_slice(&1234u16.to_be_bytes());
+            bytes[2..4].copy_from_slice(&443u16.to_be_bytes());
+            bytes[12] = 0x50;
+            assert!(tcp_update(bytes, src, dst));
+            let bytes: &[u8] = bytes;
+            let lattice = || TcpSegmentRef::parse(black_box(bytes)).unwrap().verify_ipv4(src, dst);
+            let smol = || TcpPacket::new_checked(black_box(bytes)).unwrap().verify_checksum(&sm_src, &sm_dst);
+            assert!(lattice() && smol());
+            println!("tcp,{size},{offset},lattice,{:.3}", measure(lattice));
+            println!("tcp,{size},{offset},smoltcp,{:.3}", measure(smol));
+        }
+    }
+}
