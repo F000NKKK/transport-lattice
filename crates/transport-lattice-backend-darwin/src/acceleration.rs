@@ -218,16 +218,18 @@ fn extended_receive_preserves_boundaries() -> std::io::Result<()> {
         let sender = UdpSocket::bind(address)?;
         sender.connect(receiver.local_addr()?)?;
         receiver.set_nonblocking(true)?;
-        for packet in [b"abc".as_slice(), b"oversized", b"tail", b"", b"x"] {
+        let large = vec![0x5a; 8192];
+        for packet in [b"abc".as_slice(), b"oversized", b"tail", b"", b"x", &large, b"next", b""] {
             sender.send(packet)?;
         }
-        let mut buffers = [[0u8; 4]; 5];
+        let mut buffers = [[0u8; 4]; 8];
         let mut slots = buffers.each_mut().map(|buffer| ReceiveSlot {
             buffer,
             len: usize::MAX,
             truncated: false,
         });
         slots[4].buffer = &mut [];
+        slots[7].buffer = &mut [];
         let deadline = Instant::now() + Duration::from_secs(2);
         let mut offset = 0;
 
@@ -247,6 +249,9 @@ fn extended_receive_preserves_boundaries() -> std::io::Result<()> {
             (b"tail".as_slice(), false),
             (b"".as_slice(), false),
             (b"".as_slice(), true),
+            (b"ZZZZ".as_slice(), true),
+            (b"next".as_slice(), false),
+            (b"".as_slice(), false),
         ]) {
             let payload_ok = &slot.buffer[..slot.len] == expected;
             eprintln!(
