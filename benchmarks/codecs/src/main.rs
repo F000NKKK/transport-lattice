@@ -63,6 +63,7 @@ fn main() {
             compare_scatter(size, offset, &mut storage[offset..]);
         }
     }
+    compare_batches();
 }
 
 fn pseudo_seed(protocol: u8, size: usize) -> u64 {
@@ -137,4 +138,74 @@ fn compare_scatter(size: usize, offset: usize, bytes: &mut [u8]) {
             println!("{protocol}-scatter-{split},{size},{offset},lattice,{:.3}", measure(operation));
         }
     }
+}
+
+fn compare_batches() {
+    let src = Ipv4Address::new(192, 0, 2, 1);
+    let dst = Ipv4Address::new(198, 51, 100, 2);
+    let sm_src = IpAddress::v4(192, 0, 2, 1);
+    let sm_dst = IpAddress::v4(198, 51, 100, 2);
+    for size in [64usize, 128, 512, 1500, 9000] {
+        for count in [8usize, 32, 128] {
+            for protocol in ["udp", "tcp"] {
+                let mut packets = Vec::with_capacity(count);
+                for index in 0..count {
+                    let mut packet = vec![index as u8; size];
+                    packet[..20].fill(0);
+                    packet[..2].copy_from_slice(&(1234 + index as u16).to_be_bytes());
+                    packet[2..4].copy_from_slice(&443u16.to_be_bytes());
+                    if protocol == "udp" {
+                        packet[4..6].copy_from_slice(&(size as u16).to_be_bytes());
+                        assert!(udp_update(&mut packet, src, dst));
+                    } else {
+                        packet[12] = 0x50;
+                        assert!(tcp_update(&mut packet, src, dst));
+                    }
+                    packets.push(packet);
+                }
+                let lattice = || {
+                    let mut valid = 0usize;
+                    for packet in black_box(&packets) {
+                        valid += usize::from(if protocol == "udp" {
+                            UdpDatagramRef::parse(packet).unwrap().verify_ipv4(src, dst)
+                        } else {
+                            TcpSegmentRef::parse(packet).unwrap().verify_ipv4(src, dst)
+                        });
+                    }
+                    valid == count
+                };
+                let smol = || {
+                    let mut valid = 0usize;
+                    for packet in black_box(&packets) {
+                        valid += usize::from(if protocol == "udp" {
+                            UdpPacket::new_checked(packet.as_slice()).unwrap().verify_checksum(&sm_src, &sm_dst)
+                        } else {
+                            TcpPacket::new_checked(packet.as_slice()).unwrap().verify_checksum(&sm_src, &sm_dst)
+                        });
+                    }
+                    valid == count
+                };
+                assert!(lattice() && smol());
+                println!("{protocol}-batch-{count},{size},0,lattice,{:.3}", measure_batch(lattice, count));
+                println!("{protocol}-batch-{count},{size},0,smoltcp,{:.3}", measure_batch(smol, count));
+            }
+        }
+    }
+}
+
+fn measure_batch(mut operation: impl FnMut() -> bool, count: usize) -> f64 {
+    for _ in 0..100 {
+        assert!(black_box(operation()));
+    }
+    let iterations = 200_000 / count;
+    let mut samples = [0.0; 5];
+    for sample in &mut samples {
+        let start = Instant::now();
+        for _ in 0..iterations {
+            black_box(operation());
+        }
+        *sample = start.elapsed().as_secs_f64() * 1e9 / (iterations * count) as f64;
+    }
+    samples.sort_by(f64::total_cmp);
+    samples[2]
 }
