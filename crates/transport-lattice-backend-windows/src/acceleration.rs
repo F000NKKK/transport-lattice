@@ -4,6 +4,8 @@ use std::{io, net::UdpSocket, os::windows::io::AsRawSocket};
 const IPPROTO_UDP: i32 = 17;
 const UDP_SEND_MSG_SIZE: i32 = 2;
 const UDP_RECV_MAX_COALESCED_SIZE: i32 = 3;
+#[cfg(test)]
+const UDP_COALESCED_INFO: i32 = 3;
 
 #[link(name = "ws2_32")]
 unsafe extern "system" {
@@ -101,6 +103,40 @@ unsafe extern "system" {
     ) -> i32;
 }
 
+// Winsock ancillary data uses pointer-sized alignment.
+#[cfg(test)]
+fn coalesced_segment_size(control: &[u8], payload_len: usize) -> io::Result<Option<usize>> {
+    let header_len = size_of::<ControlHeader>();
+    let alignment = size_of::<usize>();
+    let mut offset = 0;
+    let mut segment = None;
+    while control.len() - offset >= header_len {
+        let header = &control[offset..];
+        let len = usize::from_ne_bytes(header[..alignment].try_into().unwrap());
+        if len < header_len || len > header.len() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let level = i32::from_ne_bytes(header[alignment..alignment + 4].try_into().unwrap());
+        let kind = i32::from_ne_bytes(header[alignment + 4..alignment + 8].try_into().unwrap());
+        if level == IPPROTO_UDP && kind == UDP_COALESCED_INFO {
+            if len != header_len + 4 || segment.is_some() {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            let size = u32::from_ne_bytes(header[header_len..len].try_into().unwrap()) as usize;
+            if size == 0 || size > payload_len {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            segment = Some(size);
+        }
+        let stride = len.div_ceil(alignment) * alignment;
+        if stride > header.len() {
+            break;
+        }
+        offset += stride;
+    }
+    Ok(segment)
+}
+
 /// Winsock UDP acceleration driver.
 pub struct WindowsUdpAcceleration;
 
@@ -159,6 +195,19 @@ mod tests {
     use super::*;
     use std::time::Duration;
     use transport_lattice_backend_native::acceleration::UdpAcceleration;
+
+    #[test]
+    fn coalesced_metadata_validation() {
+        let mut control = Vec::new();
+        control.extend_from_slice(&(size_of::<ControlHeader>() + 4).to_ne_bytes());
+        control.extend_from_slice(&IPPROTO_UDP.to_ne_bytes());
+        control.extend_from_slice(&UDP_COALESCED_INFO.to_ne_bytes());
+        control.extend_from_slice(&128u32.to_ne_bytes());
+        assert_eq!(coalesced_segment_size(&control, 257).unwrap(), Some(128));
+        assert!(coalesced_segment_size(&control, 127).is_err());
+        assert!(coalesced_segment_size(&control[..control.len() - 1], 257).is_err());
+        assert_eq!(coalesced_segment_size(&[], 257).unwrap(), None);
+    }
 
     #[test]
     fn segmented_send_preserves_datagram_boundaries() -> io::Result<()> {
