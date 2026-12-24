@@ -450,6 +450,84 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "release-mode loopback performance measurement"]
+    fn udp_offload_benchmark() -> io::Result<()> {
+        use std::{hint::black_box, time::Instant};
+        println!("family,payload_bytes,batch,mode,ns_per_datagram,receive_calls");
+        for address in ["127.0.0.1:0", "[::1]:0"] {
+            for size in [64usize, 512, 1200] {
+                for batch in [8usize, 32] {
+                    for mode in ["ordinary", "uso", "uso-uro"] {
+                        let receiver = UdpSocket::bind(address)?;
+                        let sender = UdpSocket::bind(address)?;
+                        receiver.connect(sender.local_addr()?)?;
+                        sender.connect(receiver.local_addr()?)?;
+                        receiver.set_read_timeout(Some(Duration::from_secs(2)))?;
+                        let state = if mode == "uso-uro" {
+                            if !WindowsUdpAcceleration::capabilities(&receiver)
+                                .contains(UdpCapabilities::COALESCED_RECEIVE)
+                            {
+                                continue;
+                            }
+                            Some(WindowsUdpAcceleration::enable_coalescing(&receiver)?)
+                        } else {
+                            None
+                        };
+                        let payload = vec![42u8; size * batch];
+                        let mut buffer = vec![0u8; payload.len()];
+                        let mut samples = [0f64; 5];
+                        let mut calls = 0usize;
+                        for sample in &mut samples {
+                            let start = Instant::now();
+                            for _ in 0..500 {
+                                if mode == "ordinary" {
+                                    for chunk in payload.chunks(size) {
+                                        assert_eq!(sender.send(chunk)?, size);
+                                    }
+                                } else {
+                                    assert_eq!(
+                                        WindowsUdpAcceleration::send_segmented(
+                                            &sender,
+                                            &payload,
+                                            size as u16,
+                                        )?,
+                                        payload.len()
+                                    );
+                                }
+                                let mut offset = 0;
+                                while offset < payload.len() {
+                                    let len = if let Some(state) = &state {
+                                        let result = WindowsUdpAcceleration::recv_coalesced(
+                                            &receiver,
+                                            state,
+                                            &mut buffer,
+                                        )?;
+                                        assert_eq!(result.segment_size.unwrap_or(result.len), size);
+                                        result.len
+                                    } else {
+                                        let len = receiver.recv(&mut buffer)?;
+                                        assert_eq!(len, size);
+                                        len
+                                    };
+                                    assert!(len > 0 && len % size == 0);
+                                    assert_eq!(&buffer[..len], &payload[offset..offset + len]);
+                                    black_box(&buffer[..len]);
+                                    offset += len;
+                                    calls += 1;
+                                }
+                            }
+                            *sample = start.elapsed().as_secs_f64() * 1e9 / (500 * batch) as f64;
+                        }
+                        samples.sort_by(f64::total_cmp);
+                        println!("{address},{size},{batch},{mode},{:.3},{calls}", samples[2]);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn coalesced_metadata_validation() {
         let mut control = Vec::new();
         control.extend_from_slice(&(size_of::<ControlHeader>() + 4).to_ne_bytes());
