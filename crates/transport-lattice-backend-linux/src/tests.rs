@@ -136,3 +136,62 @@ fn udp_batch_preserves_variable_lengths_and_empty_datagrams() {
 use transport_lattice_platform::acceleration::{
     AcceleratedUdpSend, CoalescedUdpReceive, EnableCoalescedReceive,
 };
+
+#[test]
+fn udp_batch_receive_preserves_boundaries_and_truncation() {
+    use transport_lattice_platform::acceleration::{
+        AcceleratedUdpReceive, CapabilityProvider, ReceiveSlot, UdpCapabilities,
+    };
+
+    let reactor = Reactor::new().unwrap();
+    let provider = LinuxProvider::new(reactor.clone());
+    reactor
+        .block_on_until(Instant::now() + Duration::from_secs(5), async {
+            for local in ["127.0.0.1:0", "[::1]:0"] {
+                let local = local.parse().unwrap();
+                let raw = std::net::UdpSocket::bind(local).unwrap();
+                let receiver = UdpConnect::connect(&provider, local, raw.local_addr().unwrap())
+                    .await
+                    .unwrap();
+                raw.connect(receiver.local_addr().unwrap()).unwrap();
+                let sender = provider.adopt_connected_udp(raw).unwrap();
+                assert!(receiver.supports(UdpCapabilities::BATCH_RECEIVE));
+                assert_eq!(receiver.recv_batch(&mut []).await.unwrap(), 0);
+                let packets: [&[u8]; 4] = [b"", b"abc", b"oversized", b"tail"];
+                let mut sent = 0;
+                while sent < packets.len() {
+                    let count = sender.send_batch(&packets[sent..]).await.unwrap();
+                    assert!(count > 0);
+                    sent += count;
+                }
+                let mut storage = [[0u8; 4]; 4];
+                let mut slots = storage.each_mut().map(|buffer| ReceiveSlot {
+                    buffer,
+                    len: usize::MAX,
+                    truncated: false,
+                });
+                let mut received = 0;
+                while received < packets.len() {
+                    let count = receiver.recv_batch(&mut slots[received..]).await.unwrap();
+                    assert!(count > 0);
+                    received += count;
+                    for slot in &slots[received..] {
+                        assert_eq!(slot.len, usize::MAX);
+                    }
+                }
+                for (slot, expected) in slots.iter().zip(packets) {
+                    let copied = expected.len().min(slot.buffer.len());
+                    assert_eq!(slot.len, copied);
+                    assert_eq!(slot.truncated, expected.len() > copied);
+                    assert_eq!(&slot.buffer[..copied], &expected[..copied]);
+                }
+                sender.send(b"next").await.unwrap();
+                let mut buffer = [0; 4];
+                let result = receiver.recv(&mut buffer).await.unwrap();
+                assert_eq!(result.len, 4);
+                assert!(!result.truncated);
+                assert_eq!(&buffer, b"next");
+            }
+        })
+        .unwrap();
+}

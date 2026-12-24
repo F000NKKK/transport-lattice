@@ -53,6 +53,7 @@ jobs:
         run: |
           cargo test -p transport-lattice-backend-linux udp_segmentation_preserves_datagrams_and_short_tail
           cargo test -p transport-lattice-backend-linux udp_gro_preserves_gso_payload_and_ordinary_datagrams
+          cargo test -p transport-lattice-backend-linux udp_batch_receive_preserves_boundaries_and_truncation
       - name: Compare ordinary UDP and GSO loopback
         run: |
           set -o pipefail
