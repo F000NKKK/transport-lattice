@@ -261,3 +261,40 @@ fn tcp_round_trip_between_two_native_workers() {
     assert_ne!(server_or_client, other);
     owner.shutdown().unwrap();
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn udp_segmentation_preserves_datagrams_and_short_tail() {
+    let reactor = Reactor::new().unwrap();
+    let provider = NativeProvider::new(reactor.clone());
+    reactor
+        .block_on_until(Instant::now() + Duration::from_secs(5), async {
+            for local in ["127.0.0.1:0", "[::1]:0"] {
+                let local = local.parse().unwrap();
+                let receiver = UdpBind::bind(&provider, local).await.unwrap();
+                let sender = UdpConnect::connect(&provider, local, receiver.local_addr().unwrap())
+                    .await
+                    .unwrap();
+                let payload: Vec<u8> = (0..3073).map(|i| (i % 251) as u8).collect();
+                for (data, size) in [(&payload[..], 0), (&[][..], 1024)] {
+                    assert_eq!(
+                        sender.send_segmented(data, size).await.unwrap_err().kind(),
+                        std::io::ErrorKind::InvalidInput
+                    );
+                }
+                sender.send_segmented(&payload, 1024).await.unwrap();
+                let mut buffer = [0u8; 1024];
+                for expected in payload.chunks(1024) {
+                    let received = receiver.recv_from(&mut buffer).await.unwrap();
+                    assert_eq!(received.peer, sender.local_addr().unwrap());
+                    assert!(!received.truncated);
+                    assert_eq!(received.len, expected.len());
+                    assert_eq!(&buffer[..received.len], expected);
+                }
+                sender.send(b"ordinary").await.unwrap();
+                let received = receiver.recv_from(&mut buffer).await.unwrap();
+                assert_eq!(&buffer[..received.len], b"ordinary");
+            }
+        })
+        .unwrap();
+}
