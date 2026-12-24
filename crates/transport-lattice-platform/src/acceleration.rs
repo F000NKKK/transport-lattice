@@ -1,0 +1,54 @@
+//! Optional transport acceleration, independent of OS implementation details.
+
+use std::{future::Future, io};
+
+pub use cap_potentia::{CapabilityProvider, CapabilitySet, Unsupported};
+
+cap_potentia::capabilities! {
+    /// Native UDP operations supported by a provider or socket.
+    pub UdpCapabilities: u8 {
+        SEGMENTED_SEND = 1,
+        COALESCED_RECEIVE = 2,
+        BATCH_SEND = 4,
+        BATCH_RECEIVE = 8
+    }
+}
+
+/// Optional send operations. Unsupported implementations return an explicit error.
+/// Native support does not imply physical NIC execution.
+pub trait AcceleratedUdpSend: CapabilityProvider<Set = UdpCapabilities> + Send + Sync {
+    /// Sends a payload as datagrams of at most the specified segment size.
+    fn send_segmented<'a>(
+        &'a self,
+        _payload: &'a [u8],
+        _segment_size: u16,
+    ) -> impl Future<Output = io::Result<()>> + Send + 'a {
+        async { Err(io::ErrorKind::Unsupported.into()) }
+    }
+
+    /// Sends a prefix of independent datagrams, returning the accepted count.
+    fn send_batch<'a>(
+        &'a self,
+        _packets: &'a [&'a [u8]],
+    ) -> impl Future<Output = io::Result<usize>> + Send + 'a {
+        async { Err(io::ErrorKind::Unsupported.into()) }
+    }
+}
+
+/// Metadata for a receive containing one or more original datagrams.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CoalescedDatagrams {
+    /// Initialized payload length.
+    pub len: usize,
+    /// Original segment size, or None for a single ordinary datagram.
+    pub segment_size: Option<usize>,
+}
+
+/// Dedicated receive mode; must not expose aggregates as ordinary datagrams.
+pub trait CoalescedUdpReceive: Send + Sync {
+    /// Receives into caller-owned storage; rejects truncated aggregates.
+    fn recv_coalesced<'a>(
+        &'a self,
+        buffer: &'a mut [u8],
+    ) -> impl Future<Output = io::Result<CoalescedDatagrams>> + Send + 'a;
+}

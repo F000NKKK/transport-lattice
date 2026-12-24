@@ -401,3 +401,6 @@ mod tests {
         assert_eq!(socket.reads.load(Ordering::Relaxed), 2);
     }
 }
+
+/// Portable optional UDP acceleration contracts.
+pub mod acceleration;

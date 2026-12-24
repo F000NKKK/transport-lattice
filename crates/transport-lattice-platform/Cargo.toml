@@ -14,3 +14,4 @@ macos = ["async-lattice/macos"]
 
 [dependencies]
 async-lattice.workspace = true
+cap-potentia = "=0.1.0"
