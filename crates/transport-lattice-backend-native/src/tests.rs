@@ -403,3 +403,51 @@ fn tcp_append_benchmark() {
         })
         .unwrap();
 }
+
+#[test]
+#[ignore = "performance measurement"]
+fn tcp_std_receive_benchmark() {
+    use std::{
+        io::{Read, Write},
+        net::{TcpListener, TcpStream},
+        thread,
+    };
+
+    println!("payload_bytes,mode,ns_per_byte");
+    for size in [64, 512, 8192, 65536] {
+        let mut samples = [0.0; 5];
+        for sample in &mut samples {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let sender = thread::spawn(move || {
+                let mut socket = TcpStream::connect(address).unwrap();
+                socket.set_nodelay(true).unwrap();
+                let payload = vec![42; size];
+                for _ in 0..1000 {
+                    socket.write_all(&payload).unwrap();
+                }
+            });
+            let (mut socket, _) = listener.accept().unwrap();
+            socket.set_nodelay(true).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut buffer = [0; 8192];
+            let mut total = 0;
+            let start = Instant::now();
+            loop {
+                let count = socket.read(&mut buffer).unwrap();
+                if count == 0 {
+                    break;
+                }
+                assert!(buffer[..count].iter().all(|&byte| byte == 42));
+                total += count;
+            }
+            *sample = start.elapsed().as_secs_f64() * 1e9 / total as f64;
+            sender.join().unwrap();
+            assert_eq!(total, size * 1000);
+        }
+        samples.sort_by(f64::total_cmp);
+        println!("{size},std,{:.6}", samples[2]);
+    }
+}
