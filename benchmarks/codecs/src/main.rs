@@ -59,6 +59,7 @@ fn main() {
             compare_kernels("tcp", size, offset, bytes, seed);
             println!("tcp,{size},{offset},lattice,{:.3}", measure(lattice));
             println!("tcp,{size},{offset},smoltcp,{:.3}", measure(smol));
+            compare_ipv6(size, offset, &mut storage[offset..]);
         }
     }
 }
@@ -74,4 +75,32 @@ fn compare_kernels(protocol: &str, size: usize, offset: usize, bytes: &[u8], see
         measure(|| checksum_scalar(black_box(bytes), black_box(seed)) == 0));
     println!("{protocol}-checksum,{size},{offset},dispatch,{:.3}",
         measure(|| checksum(black_box(bytes), black_box(seed)) == 0));
+}
+
+fn compare_ipv6(size: usize, offset: usize, bytes: &mut [u8]) {
+    use ip_lattice_model::Ipv6Address;
+    use transport_lattice_tcp::update_checksum_ipv6 as tcp_update6;
+    use transport_lattice_udp::update_checksum_ipv6 as udp_update6;
+
+    let src = Ipv6Address::new([0x2001, 0xdb8, 0, 0, 0, 0, 0, 1]);
+    let dst = Ipv6Address::new([0x2001, 0xdb8, 0, 0, 0, 0, 0, 2]);
+    let sm_src = IpAddress::v6(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1);
+    let sm_dst = IpAddress::v6(0x2001, 0xdb8, 0, 0, 0, 0, 0, 2);
+    assert!(tcp_update6(bytes, src, dst));
+    {
+        let bytes: &[u8] = bytes;
+        let lattice = || TcpSegmentRef::parse(black_box(bytes)).unwrap().verify_ipv6(src, dst);
+        let smol = || TcpPacket::new_checked(black_box(bytes)).unwrap().verify_checksum(&sm_src, &sm_dst);
+        assert!(lattice() && smol());
+        println!("tcp6,{size},{offset},lattice,{:.3}", measure(lattice));
+        println!("tcp6,{size},{offset},smoltcp,{:.3}", measure(smol));
+    }
+    bytes[4..6].copy_from_slice(&(size as u16).to_be_bytes());
+    assert!(udp_update6(bytes, src, dst));
+    let bytes: &[u8] = bytes;
+    let lattice = || UdpDatagramRef::parse(black_box(bytes)).unwrap().verify_ipv6(src, dst);
+    let smol = || UdpPacket::new_checked(black_box(bytes)).unwrap().verify_checksum(&sm_src, &sm_dst);
+    assert!(lattice() && smol());
+    println!("udp6,{size},{offset},lattice,{:.3}", measure(lattice));
+    println!("udp6,{size},{offset},smoltcp,{:.3}", measure(smol));
 }
