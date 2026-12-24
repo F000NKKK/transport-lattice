@@ -267,6 +267,34 @@ impl<D: UdpAcceleration> CoalescedUdpReceive for CoalescedUdpSocket<D> {
 impl<D: UdpAcceleration> transport_lattice_platform::acceleration::AcceleratedUdpReceive
     for ConnectedUdpSocket<D>
 {
+    fn allocate_receive_slot(
+        &self,
+        capacity: usize,
+    ) -> io::Result<transport_lattice_platform::acceleration::OwnedReceiveSlot> {
+        if !self.supports(UdpCapabilities::BATCH_RECEIVE) {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        transport_lattice_platform::acceleration::OwnedReceiveSlot::from_storage(
+            D::allocate_batch_receive_buffer(capacity)?,
+            capacity,
+        )
+    }
+
+    async fn recv_owned_batch<'a>(
+        &'a self,
+        slots: &'a mut [transport_lattice_platform::acceleration::OwnedReceiveSlot],
+    ) -> io::Result<usize> {
+        if !self.supports(UdpCapabilities::BATCH_RECEIVE) {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        if slots.is_empty() {
+            return Ok(0);
+        }
+        self.0
+            .read_with(|socket| D::recv_owned_batch(socket, slots))
+            .await
+    }
+
     async fn recv_batch<'a>(
         &'a self,
         slots: &'a mut [transport_lattice_platform::acceleration::ReceiveSlot<'_>],

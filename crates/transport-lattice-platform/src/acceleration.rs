@@ -120,6 +120,19 @@ impl OwnedReceiveSlot {
 
 /// Native batch reception on a connected UDP socket.
 pub trait AcceleratedUdpReceive: CapabilityProvider<Set = UdpCapabilities> + Send + Sync {
+    /// Allocates reusable receive storage with provider-specific padding.
+    fn allocate_receive_slot(&self, _capacity: usize) -> io::Result<OwnedReceiveSlot> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    /// Receives into reusable owned slots without exposing backend padding.
+    fn recv_owned_batch<'a>(
+        &'a self,
+        _slots: &'a mut [OwnedReceiveSlot],
+    ) -> impl Future<Output = io::Result<usize>> + Send + 'a {
+        async { Err(io::ErrorKind::Unsupported.into()) }
+    }
+
     /// Receives a prefix of slots, preserving individual datagram boundaries.
     /// Only the returned prefix contains new result metadata.
     fn recv_batch<'a>(

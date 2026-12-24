@@ -64,6 +64,14 @@ pub trait UdpAcceleration: Send + Sync + 'static {
         Err(io::ErrorKind::Unsupported.into())
     }
 
+    /// Receives into reusable owned slots.
+    fn recv_owned_batch(
+        _socket: &UdpSocket,
+        _slots: &mut [transport_lattice_platform::acceleration::OwnedReceiveSlot],
+    ) -> io::Result<usize> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
     /// Enables coalesced receive before the socket is exposed in coalesced receive mode.
     fn enable_coalescing(_socket: &UdpSocket) -> io::Result<Self::CoalescedState> {
         Err(io::ErrorKind::Unsupported.into())
