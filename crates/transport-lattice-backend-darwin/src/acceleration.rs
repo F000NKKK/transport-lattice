@@ -219,7 +219,16 @@ fn extended_receive_preserves_boundaries() -> std::io::Result<()> {
         sender.connect(receiver.local_addr()?)?;
         receiver.set_nonblocking(true)?;
         let large = vec![0x5a; 8192];
-        for packet in [b"abc".as_slice(), b"oversized", b"tail", b"", b"x", &large, b"next", b""] {
+        for packet in [
+            b"abc".as_slice(),
+            b"oversized",
+            b"tail",
+            b"",
+            b"x",
+            &large,
+            b"next",
+            b"",
+        ] {
             sender.send(packet)?;
         }
         let mut buffers = [[0u8; 4]; 8];
@@ -349,7 +358,16 @@ fn extended_receive_padded_preserves_boundaries() -> std::io::Result<()> {
         sender.connect(receiver.local_addr()?)?;
         receiver.set_nonblocking(true)?;
         let large = vec![0x5a; 8192];
-        for packet in [b"abc".as_slice(), b"oversized", b"tail", b"", b"x", &large, b"next", b""] {
+        for packet in [
+            b"abc".as_slice(),
+            b"oversized",
+            b"tail",
+            b"",
+            b"x",
+            &large,
+            b"next",
+            b"",
+        ] {
             sender.send(packet)?;
         }
         let mut buffers = [[0u8; 5]; 8];
