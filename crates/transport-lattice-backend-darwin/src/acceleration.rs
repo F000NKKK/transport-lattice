@@ -128,11 +128,8 @@ fn extended_send_preserves_datagrams() -> std::io::Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
-use transport_lattice_platform::acceleration::ReceiveSlot;
-use transport_lattice_platform::acceleration::UdpCapabilities;
+use transport_lattice_platform::acceleration::{OwnedReceiveSlot, ReceiveSlot, UdpCapabilities};
 
-#[cfg(test)]
 fn recv_batch(
     socket: &std::net::UdpSocket,
     slots: &mut [ReceiveSlot<'_>],
@@ -277,10 +274,9 @@ fn extended_receive_preserves_boundaries() -> std::io::Result<()> {
     }
 }
 
-#[cfg(test)]
 fn recv_padded_batch(
     socket: &std::net::UdpSocket,
-    slots: &mut [ReceiveSlot<'_>],
+    slots: &mut [OwnedReceiveSlot],
 ) -> std::io::Result<usize> {
     use std::{io, os::fd::AsRawFd};
     let count = slots.len().min(32);
@@ -288,15 +284,20 @@ fn recv_padded_batch(
         return Ok(0);
     }
     let receive = batch_symbols().1.ok_or(io::ErrorKind::Unsupported)?;
-    if slots[..count].iter().any(|slot| slot.buffer.is_empty()) {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
     // SAFETY: zero is valid for these C descriptors.
     let mut vectors: [IoVec; 32] = unsafe { std::mem::zeroed() };
     let mut messages: [Message; 32] = unsafe { std::mem::zeroed() };
     for (index, slot) in slots[..count].iter_mut().enumerate() {
-        vectors[index].base = slot.buffer.as_mut_ptr().cast();
-        vectors[index].len = slot.buffer.len();
+        let physical = slot
+            .capacity()
+            .checked_add(1)
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        let storage = slot.storage_mut();
+        if storage.len() < physical {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        vectors[index].base = storage.as_mut_ptr().cast();
+        vectors[index].len = physical;
         messages[index].iov = (&raw mut vectors[index]).cast();
         messages[index].iov_len = 1;
     }
@@ -320,7 +321,7 @@ fn recv_padded_batch(
     if completed
         .iter()
         .zip(slots.iter())
-        .any(|(message, slot)| message.data_len > slot.buffer.len())
+        .any(|(message, slot)| message.data_len > slot.capacity() + 1)
     {
         return Err(io::ErrorKind::InvalidData.into());
     }
@@ -328,11 +329,11 @@ fn recv_padded_batch(
         #[cfg(test)]
         eprintln!(
             "recvmsg_x: capacity={}, data_len={}, flags={:#x}",
-            slot.buffer.len(),
+            slot.capacity(),
             message.data_len,
             message.flags
         );
-        let capacity = slot.buffer.len() - 1;
+        let capacity = slot.capacity();
         slot.len = message.data_len.min(capacity);
         slot.truncated = message.data_len > capacity || message.flags & 0x10 != 0;
     }
@@ -370,16 +371,13 @@ fn extended_receive_padded_preserves_boundaries() -> std::io::Result<()> {
         ] {
             sender.send(packet)?;
         }
-        let mut buffers = [[0u8; 5]; 8];
-        let mut slots = buffers.each_mut().map(|buffer| ReceiveSlot {
-            buffer,
-            len: usize::MAX,
-            truncated: false,
-        });
-        let mut zero_a = [0u8; 1];
-        let mut zero_b = [0u8; 1];
-        slots[4].buffer = &mut zero_a;
-        slots[7].buffer = &mut zero_b;
+        let mut slots = Vec::new();
+        for capacity in [4, 4, 4, 4, 0, 4, 4, 0] {
+            slots.push(OwnedReceiveSlot::from_storage(
+                vec![0; capacity + 1],
+                capacity,
+            )?);
+        }
         let deadline = Instant::now() + Duration::from_secs(2);
         let mut offset = 0;
 
@@ -403,7 +401,7 @@ fn extended_receive_padded_preserves_boundaries() -> std::io::Result<()> {
             (b"next".as_slice(), false),
             (b"".as_slice(), false),
         ]) {
-            let payload_ok = &slot.buffer[..slot.len] == expected;
+            let payload_ok = slot.payload() == expected;
             eprintln!(
                 "Rust family={address} len={} trunc={} expected_trunc={truncated} payload_ok={payload_ok}",
                 slot.len, slot.truncated
@@ -527,12 +525,28 @@ impl transport_lattice_backend_native::acceleration::UdpAcceleration for DarwinU
     const BATCH_RECEIVE_PADDING: usize = 1;
 
     fn capabilities(_socket: &std::net::UdpSocket) -> UdpCapabilities {
-        // Receive remains disabled: truncation semantics are not yet validated.
+        let mut capabilities = UdpCapabilities::empty();
         if batch_symbols().0.is_some() {
-            UdpCapabilities::BATCH_SEND
-        } else {
-            UdpCapabilities::empty()
+            capabilities |= UdpCapabilities::BATCH_SEND;
         }
+        if batch_symbols().1.is_some() {
+            capabilities |= UdpCapabilities::BATCH_RECEIVE;
+        }
+        capabilities
+    }
+
+    fn recv_batch(
+        socket: &std::net::UdpSocket,
+        slots: &mut [ReceiveSlot<'_>],
+    ) -> std::io::Result<usize> {
+        recv_batch(socket, slots)
+    }
+
+    fn recv_owned_batch(
+        socket: &std::net::UdpSocket,
+        slots: &mut [OwnedReceiveSlot],
+    ) -> std::io::Result<usize> {
+        recv_padded_batch(socket, slots)
     }
 
     fn send_batch(socket: &std::net::UdpSocket, packets: &[&[u8]]) -> std::io::Result<usize> {
@@ -541,16 +555,17 @@ impl transport_lattice_backend_native::acceleration::UdpAcceleration for DarwinU
 }
 
 #[test]
-fn darwin_driver_advertises_only_validated_send() {
+fn darwin_driver_advertises_resolved_operations() {
     use transport_lattice_backend_native::acceleration::UdpAcceleration;
     let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let capabilities = DarwinUdpAcceleration::capabilities(&socket);
     assert_eq!(
-        DarwinUdpAcceleration::capabilities(&socket),
-        if batch_symbols().0.is_some() {
-            UdpCapabilities::BATCH_SEND
-        } else {
-            UdpCapabilities::empty()
-        }
+        capabilities.contains(UdpCapabilities::BATCH_SEND),
+        batch_symbols().0.is_some()
+    );
+    assert_eq!(
+        capabilities.contains(UdpCapabilities::BATCH_RECEIVE),
+        batch_symbols().1.is_some()
     );
 }
 
