@@ -27,8 +27,8 @@ pub trait UdpAcceleration: Send + Sync + 'static {
         Err(io::ErrorKind::Unsupported.into())
     }
 
-    /// Enables coalesced receive on an exclusively owned socket.
-    fn enable_coalescing(_socket: &mut UdpSocket) -> io::Result<()> {
+    /// Enables coalesced receive before the socket is exposed in coalesced receive mode.
+    fn enable_coalescing(_socket: &UdpSocket) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }
 

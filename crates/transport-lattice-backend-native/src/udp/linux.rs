@@ -150,3 +150,36 @@ pub(super) fn enable_coalescing(socket: &StdUdpSocket) -> io::Result<()> {
     }
     Ok(())
 }
+
+/// Linux implementation of the shared nonblocking acceleration boundary.
+pub(crate) struct LinuxUdpAcceleration;
+
+impl crate::acceleration::UdpAcceleration for LinuxUdpAcceleration {
+    fn capabilities(socket: &StdUdpSocket) -> transport_lattice_platform::acceleration::UdpCapabilities {
+        use transport_lattice_platform::acceleration::UdpCapabilities;
+        let mut capabilities = UdpCapabilities::BATCH_SEND;
+        if udp_option_supported(socket, 103) {
+            capabilities = capabilities | UdpCapabilities::SEGMENTED_SEND;
+        }
+        if udp_option_supported(socket, 104) {
+            capabilities = capabilities | UdpCapabilities::COALESCED_RECEIVE;
+        }
+        capabilities
+    }
+
+    fn send_segmented(socket: &StdUdpSocket, payload: &[u8], segment_size: u16) -> io::Result<usize> {
+        send_segmented_linux(socket, payload, segment_size)
+    }
+
+    fn send_batch(socket: &StdUdpSocket, packets: &[&[u8]]) -> io::Result<usize> {
+        send_batch_linux(socket, packets)
+    }
+
+    fn enable_coalescing(socket: &StdUdpSocket) -> io::Result<()> {
+        enable_coalescing(socket)
+    }
+
+    fn recv_coalesced(socket: &StdUdpSocket, buffer: &mut [u8]) -> io::Result<CoalescedDatagrams> {
+        recv_gro_linux(socket, buffer)
+    }
+}

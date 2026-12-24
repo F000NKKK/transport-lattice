@@ -13,9 +13,12 @@ use crate::{NativeProvider, sys::recv_datagram};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
+#[cfg(test)]
 pub(crate) use linux::send_segmented_linux;
 #[cfg(target_os = "linux")]
-use linux::{recv_gro_linux, send_batch_linux, udp_option_supported};
+use linux::LinuxUdpAcceleration;
+#[cfg(target_os = "linux")]
+use crate::acceleration::UdpAcceleration;
 
 /// Native UDP socket. The native receive path distinguishes truncated packets
 /// from exact-fit packets without a temporary payload allocation.
@@ -133,7 +136,7 @@ impl ConnectedUdpSocket {
         }
         let written = self
             .0
-            .write_with(|socket| send_segmented_linux(socket, data, segment_size))
+            .write_with(|socket| LinuxUdpAcceleration::send_segmented(socket, data, segment_size))
             .await?;
         if written != data.len() {
             return Err(io::ErrorKind::WriteZero.into());
@@ -150,7 +153,7 @@ pub struct CoalescedUdpSocket(ConnectedUdpSocket);
 impl ConnectedUdpSocket {
     /// Consumes the ordinary socket and enables Linux UDP GRO.
     fn into_gro(self) -> io::Result<CoalescedUdpSocket> {
-        linux::enable_coalescing(self.0.get_ref())?;
+        LinuxUdpAcceleration::enable_coalescing(self.0.get_ref())?;
         Ok(CoalescedUdpSocket(self))
     }
 }
@@ -165,7 +168,7 @@ impl CoalescedUdpSocket {
         }
         self.0
             .0
-            .read_with(|socket| recv_gro_linux(socket, buffer))
+            .read_with(|socket| LinuxUdpAcceleration::recv_coalesced(socket, buffer))
             .await
     }
 
@@ -202,13 +205,13 @@ impl ConnectedUdpSocket {
             return Ok(0);
         }
         self.0
-            .write_with(|socket| send_batch_linux(socket, packets))
+            .write_with(|socket| LinuxUdpAcceleration::send_batch(socket, packets))
             .await
     }
 }
 
 use transport_lattice_platform::acceleration::{
-    AcceleratedUdpSend, CapabilityProvider, CapabilitySet, CoalescedDatagrams, CoalescedUdpReceive,
+    AcceleratedUdpSend, CapabilityProvider, CoalescedDatagrams, CoalescedUdpReceive,
     EnableCoalescedReceive, UdpCapabilities,
 };
 
@@ -218,14 +221,7 @@ impl CapabilityProvider for ConnectedUdpSocket {
     fn capabilities(&self) -> Self::Set {
         #[cfg(target_os = "linux")]
         {
-            let mut capabilities = UdpCapabilities::BATCH_SEND;
-            if udp_option_supported(self.0.get_ref(), 103) {
-                capabilities = capabilities | UdpCapabilities::SEGMENTED_SEND;
-            }
-            if udp_option_supported(self.0.get_ref(), 104) {
-                capabilities = capabilities | UdpCapabilities::COALESCED_RECEIVE;
-            }
-            capabilities
+            LinuxUdpAcceleration::capabilities(self.0.get_ref())
         }
         #[cfg(not(target_os = "linux"))]
         {
