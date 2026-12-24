@@ -17,8 +17,10 @@ struct Message {
 type BatchFn = unsafe extern "C" fn(i32, *mut Message, u32, i32) -> isize;
 
 unsafe extern "C" {
-    fn dlsym(handle: *mut core::ffi::c_void, symbol: *const core::ffi::c_char)
-    -> *mut core::ffi::c_void;
+    fn dlsym(
+        handle: *mut core::ffi::c_void,
+        symbol: *const core::ffi::c_char,
+    ) -> *mut core::ffi::c_void;
 }
 
 fn resolve(symbol: &core::ffi::CStr) -> Option<BatchFn> {
@@ -145,7 +147,12 @@ fn recv_batch(
     // SAFETY: descriptors refer to distinct writable buffers for the call.
     // Darwin MSG_DONTWAIT is 0x80.
     let received = unsafe {
-        receive(socket.as_raw_fd(), messages.as_mut_ptr(), count as u32, 0x80)
+        receive(
+            socket.as_raw_fd(),
+            messages.as_mut_ptr(),
+            count as u32,
+            0x80,
+        )
     };
     if received < 0 {
         return Err(io::Error::last_os_error());
