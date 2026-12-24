@@ -174,25 +174,14 @@ pub(crate) fn send_segmented_linux(
     }
 }
 
-#[cfg(target_os = "linux")]
-/// Dedicated connected UDP receiver with Linux receive coalescing enabled.
+/// Dedicated connected UDP receiver with native coalescing enabled.
 /// Ordinary receive methods are deliberately not exposed.
-pub struct GroUdpSocket(ConnectedUdpSocket);
-
-#[cfg(target_os = "linux")]
-/// Metadata for a coalesced receive into caller-owned storage.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GroDatagrams {
-    /// Initialized payload bytes.
-    pub len: usize,
-    /// Original datagram payload size, or None for an ordinary datagram.
-    pub segment_size: Option<usize>,
-}
+pub struct CoalescedUdpSocket(ConnectedUdpSocket);
 
 #[cfg(target_os = "linux")]
 impl ConnectedUdpSocket {
     /// Consumes the ordinary socket and enables Linux UDP GRO.
-    pub fn into_gro(self) -> io::Result<GroUdpSocket> {
+    fn into_gro(self) -> io::Result<CoalescedUdpSocket> {
         use std::{mem, os::fd::AsRawFd};
         let enabled: libc::c_int = 1;
         // SAFETY: the option points to an initialized integer of the given size.
@@ -208,15 +197,15 @@ impl ConnectedUdpSocket {
         if result < 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(GroUdpSocket(self))
+        Ok(CoalescedUdpSocket(self))
     }
 }
 
-#[cfg(target_os = "linux")]
-impl GroUdpSocket {
+impl CoalescedUdpSocket {
     /// Receives a coalesced payload without allocating or copying in userspace.
     /// Truncated payload or ancillary metadata is rejected.
-    pub async fn recv_coalesced(&self, buffer: &mut [u8]) -> io::Result<GroDatagrams> {
+    #[cfg(target_os = "linux")]
+    async fn receive_native(&self, buffer: &mut [u8]) -> io::Result<CoalescedDatagrams> {
         if buffer.is_empty() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -238,7 +227,7 @@ impl GroUdpSocket {
 }
 
 #[cfg(target_os = "linux")]
-fn recv_gro_linux(socket: &StdUdpSocket, buffer: &mut [u8]) -> io::Result<GroDatagrams> {
+fn recv_gro_linux(socket: &StdUdpSocket, buffer: &mut [u8]) -> io::Result<CoalescedDatagrams> {
     use std::{mem, os::fd::AsRawFd, ptr};
     let mut control = [0usize; 16];
     let mut iov = libc::iovec {
@@ -276,7 +265,7 @@ fn recv_gro_linux(socket: &StdUdpSocket, buffer: &mut [u8]) -> io::Result<GroDat
             }
             header = libc::CMSG_NXTHDR(&msg, header);
         }
-        Ok(GroDatagrams { len, segment_size })
+        Ok(CoalescedDatagrams { len, segment_size })
     }
 }
 
@@ -339,7 +328,8 @@ fn send_batch_linux(socket: &StdUdpSocket, packets: &[&[u8]]) -> io::Result<usiz
 }
 
 use transport_lattice_platform::acceleration::{
-    AcceleratedUdpSend, CapabilityProvider, CapabilitySet, UdpCapabilities,
+    AcceleratedUdpSend, CapabilityProvider, CapabilitySet, CoalescedDatagrams,
+    CoalescedUdpReceive, EnableCoalescedReceive, UdpCapabilities,
 };
 
 impl CapabilityProvider for ConnectedUdpSocket {
@@ -390,5 +380,34 @@ fn udp_option_supported(socket: &StdUdpSocket, option: libc::c_int) -> bool {
             (&mut value as *mut libc::c_int).cast(),
             &mut len,
         ) == 0
+    }
+}
+
+impl EnableCoalescedReceive for ConnectedUdpSocket {
+    type Receiver = CoalescedUdpSocket;
+
+    fn into_coalesced(self) -> io::Result<Self::Receiver> {
+        #[cfg(target_os = "linux")]
+        {
+            self.into_gro()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+    }
+}
+
+impl CoalescedUdpReceive for CoalescedUdpSocket {
+    async fn recv_coalesced(&self, buffer: &mut [u8]) -> io::Result<CoalescedDatagrams> {
+        #[cfg(target_os = "linux")]
+        {
+            self.receive_native(buffer).await
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = buffer;
+            Err(io::ErrorKind::Unsupported.into())
+        }
     }
 }

@@ -1,5 +1,6 @@
 #[cfg(target_os = "linux")]
 fn main() {
+    use transport_lattice_platform::acceleration::{CoalescedUdpReceive, EnableCoalescedReceive};
     use std::time::{Duration, Instant};
     use transport_lattice_backend_native::{NativeProvider, Reactor};
     use transport_lattice_platform::{ConnectedUdpSocket, UdpBind, UdpConnect, UdpSocket};
@@ -51,7 +52,7 @@ fn main() {
                         let gro = UdpConnect::connect(&provider, address, raw.local_addr().unwrap())
                             .await
                             .unwrap()
-                            .into_gro()
+                            .into_coalesced()
                             .unwrap();
                         raw.connect(gro.local_addr().unwrap()).unwrap();
                         let raw = provider.adopt_connected_udp(raw).unwrap();

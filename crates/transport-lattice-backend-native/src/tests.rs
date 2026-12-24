@@ -312,7 +312,7 @@ fn udp_gro_preserves_gso_payload_and_ordinary_datagrams() {
                 let receiver = UdpConnect::connect(&provider, local, sender.local_addr().unwrap())
                     .await
                     .unwrap()
-                    .into_gro()
+                    .into_coalesced()
                     .unwrap();
                 sender.send_to(b"ordinary", receiver.local_addr().unwrap()).await.unwrap();
                 let mut buffer = [0u8; 8192];
@@ -324,7 +324,7 @@ fn udp_gro_preserves_gso_payload_and_ordinary_datagrams() {
                 let receiver = UdpConnect::connect(&provider, local, first.local_addr().unwrap())
                     .await
                     .unwrap()
-                    .into_gro()
+                    .into_coalesced()
                     .unwrap();
                 first.connect(receiver.local_addr().unwrap()).unwrap();
                 let payload: Vec<u8> = (0..3073).map(|i| (i % 251) as u8).collect();
@@ -385,3 +385,6 @@ fn udp_batch_preserves_variable_lengths_and_empty_datagrams() {
         })
         .unwrap();
 }
+
+#[cfg(target_os = "linux")]
+use transport_lattice_platform::acceleration::{CoalescedUdpReceive, EnableCoalescedReceive};

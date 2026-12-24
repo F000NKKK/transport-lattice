@@ -52,3 +52,13 @@ pub trait CoalescedUdpReceive: Send + Sync {
         buffer: &'a mut [u8],
     ) -> impl Future<Output = io::Result<CoalescedDatagrams>> + Send + 'a;
 }
+
+/// Consumes a connected socket to activate a dedicated coalesced receive mode.
+/// Activation can fail even when the capability is advertised.
+pub trait EnableCoalescedReceive: CapabilityProvider<Set = UdpCapabilities> + Sized {
+    /// Socket in the dedicated receive mode.
+    type Receiver: CoalescedUdpReceive;
+
+    /// Enables native coalescing without a software fallback.
+    fn into_coalesced(self) -> io::Result<Self::Receiver>;
+}
