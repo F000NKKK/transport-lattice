@@ -229,6 +229,18 @@ impl transport_lattice_backend_native::acceleration::UdpAcceleration for LinuxUd
         }
     }
 
+    fn recv_owned_batch(
+        socket: &StdUdpSocket,
+        slots: &mut [transport_lattice_platform::acceleration::OwnedReceiveSlot],
+    ) -> io::Result<usize> {
+        match slots.len() {
+            0 => Ok(0),
+            1..=8 => recv_owned_batch_sized::<8>(socket, slots),
+            9..=32 => recv_owned_batch_sized::<32>(socket, slots),
+            _ => recv_owned_batch_sized::<64>(socket, slots),
+        }
+    }
+
     fn enable_coalescing(socket: &StdUdpSocket) -> io::Result<()> {
         enable_coalescing(socket)
     }
@@ -274,6 +286,48 @@ fn recv_batch_sized<const LIMIT: usize>(
         }
         for (slot, message) in slots.iter_mut().zip(&messages).take(received as usize) {
             slot.len = (message.msg_len as usize).min(slot.buffer.len());
+            slot.truncated = message.msg_hdr.msg_flags & libc::MSG_TRUNC != 0;
+        }
+        Ok(received as usize)
+    }
+}
+
+fn recv_owned_batch_sized<const LIMIT: usize>(
+    socket: &StdUdpSocket,
+    slots: &mut [transport_lattice_platform::acceleration::OwnedReceiveSlot],
+) -> io::Result<usize> {
+    use std::{mem, os::fd::AsRawFd};
+    let count = slots.len().min(LIMIT);
+    if count == 0 {
+        return Ok(0);
+    }
+    // SAFETY: zero initializes unused C message fields. Each iovec
+    // borrows a distinct caller-owned buffer for the syscall duration.
+    unsafe {
+        let mut vectors: [libc::iovec; LIMIT] = mem::zeroed();
+        let mut messages: [libc::mmsghdr; LIMIT] = mem::zeroed();
+        for (index, slot) in slots[..count].iter_mut().enumerate() {
+            let capacity = slot.capacity();
+            vectors[index].iov_base = slot.storage_mut().as_mut_ptr().cast();
+            vectors[index].iov_len = capacity;
+            messages[index].msg_hdr.msg_iov = &mut vectors[index];
+            messages[index].msg_hdr.msg_iovlen = 1;
+        }
+        let received = libc::recvmmsg(
+            socket.as_raw_fd(),
+            messages.as_mut_ptr(),
+            count as libc::c_uint,
+            libc::MSG_DONTWAIT,
+            std::ptr::null_mut(),
+        );
+        if received < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if received as usize > count {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        for (slot, message) in slots.iter_mut().zip(&messages).take(received as usize) {
+            slot.len = (message.msg_len as usize).min(slot.capacity());
             slot.truncated = message.msg_hdr.msg_flags & libc::MSG_TRUNC != 0;
         }
         Ok(received as usize)
