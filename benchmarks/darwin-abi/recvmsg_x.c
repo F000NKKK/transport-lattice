@@ -9,6 +9,7 @@
 #include <unistd.h>
 #include <errno.h>
 #include <poll.h>
+#include <time.h>
 
 /* XNU extended message layout; use the SDK declaration when exposed. */
 struct probe_message {
@@ -21,10 +22,20 @@ static void require(int ok, const char *what) {
     if (!ok) { perror(what); exit(1); }
 }
 
-static void wait_readable(int fd) {
+static double monotonic_seconds(void) {
+    struct timespec ts;
+    require(clock_gettime(CLOCK_MONOTONIC, &ts) == 0, "clock_gettime");
+    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+}
+
+static void wait_readable(int fd, double deadline) {
     struct pollfd p = { .fd = fd, .events = POLLIN };
     int n;
-    do { n = poll(&p, 1, 2000); } while (n < 0 && errno == EINTR);
+    do {
+        double remaining = deadline - monotonic_seconds();
+        if (remaining <= 0) { errno = ETIMEDOUT; require(0, "receive deadline"); }
+        n = poll(&p, 1, (int)(remaining * 1000) + 1);
+    } while (n < 0 && errno == EINTR);
     if (n == 0) errno = ETIMEDOUT;
     require(n > 0 && (p.revents & POLLIN), "poll readable");
 }
@@ -55,8 +66,10 @@ int main(void) {
             struct iovec vec = { .iov_base = buffer, .iov_len = sizeof(buffer) };
             struct probe_message msg = { .header = { .msg_iov = &vec, .msg_iovlen = 1 } };
             ssize_t n;
+            double deadline = monotonic_seconds() + 2.0;
+            printf("C attempting mode=%s index=%zu\n", mode ? "extended" : "ordinary", i);
             do {
-                wait_readable(rx);
+                wait_readable(rx, deadline);
                 n = mode ? receive(rx, &msg, 1, MSG_DONTWAIT) : recvmsg(rx, &msg.header, MSG_DONTWAIT);
             } while (n < 0 && (errno == EAGAIN || errno == EINTR));
             require(n >= 0, "receive");
@@ -79,8 +92,9 @@ int main(void) {
         require(send(tx, payloads[i], strlen(payloads[i]), 0) == (ssize_t)strlen(payloads[i]), "send array");
     }
     size_t offset = 0;
+    double deadline = monotonic_seconds() + 2.0;
     while (offset < 4) {
-        wait_readable(rx);
+        wait_readable(rx, deadline);
         ssize_t n = receive(rx, messages + offset, (unsigned int)(4 - offset), MSG_DONTWAIT);
         if (n < 0 && (errno == EAGAIN || errno == EINTR)) continue;
         require(n > 0 && (size_t)n <= 4 - offset, "receive array");
