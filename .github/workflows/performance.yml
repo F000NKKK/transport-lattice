@@ -152,8 +152,9 @@ jobs:
           set -o pipefail
           cargo test --release -p transport-lattice-backend-native tcp_append_benchmark -- --ignored --nocapture | tee tcp-receive.log
           cargo test --release -p transport-lattice-backend-native tcp_std_receive_benchmark -- --ignored --nocapture | tee -a tcp-receive.log
-          grep -E '^(payload_bytes,mode,|[0-9]+,(native|zeroed|std),)' tcp-receive.log | awk '!seen[$0]++' > tcp-receive.csv
-          test "$(wc -l < tcp-receive.csv)" -eq 13
+          cargo run --release --manifest-path benchmarks/tokio-receive/Cargo.toml | tee -a tcp-receive.log
+          grep -E '^(payload_bytes,mode,|[0-9]+,(native|zeroed|std|tokio),)' tcp-receive.log | awk '!seen[$0]++' > tcp-receive.csv
+          test "$(wc -l < tcp-receive.csv)" -eq 17
       - uses: actions/upload-artifact@v4
         if: always()
         with:
