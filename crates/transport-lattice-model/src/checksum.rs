@@ -1,14 +1,22 @@
 //! TCP and UDP pseudo-header checksum seeds using canonical IP primitives.
 
-use ip_lattice_model::{Ipv4Address, Ipv6Address, checksum::sum_words};
+use ip_lattice_model::{Ipv4Address, Ipv6Address};
 
 /// IPv4 pseudo-header sum for a transport payload of at most 65535 bytes.
+#[inline]
 pub fn ipv4_seed(source: Ipv4Address, destination: Ipv4Address, protocol: u8, length: u16) -> u64 {
-    let sum = sum_words(&source.octets(), 0);
-    sum_words(&destination.octets(), sum) + u64::from(protocol) + u64::from(length)
+    let [a, b, c, d] = source.octets();
+    let [e, f, g, h] = destination.octets();
+    u64::from(u16::from_be_bytes([a, b]))
+        + u64::from(u16::from_be_bytes([c, d]))
+        + u64::from(u16::from_be_bytes([e, f]))
+        + u64::from(u16::from_be_bytes([g, h]))
+        + u64::from(protocol)
+        + u64::from(length)
 }
 
 /// IPv6 pseudo-header sum using the effective upper-layer addresses.
+#[inline]
 pub fn ipv6_seed(source: Ipv6Address, destination: Ipv6Address, protocol: u8, length: u32) -> u64 {
     source
         .segments()
@@ -132,7 +140,39 @@ mod tests {
             }
         }
     }
-    use ip_lattice_model::checksum::fold;
+    use ip_lattice_model::checksum::{fold, sum_words};
+
+    #[test]
+    fn ipv4_seed_matches_reference_across_address_and_length_boundaries() {
+        let addresses = [[0; 4], [255; 4], [1, 2, 3, 4], [128, 0, 255, 1]];
+        for source in addresses {
+            for destination in addresses {
+                for protocol in [0, 6, 17, 255] {
+                    for length in [0u16, 1, 128, 1500, u16::MAX] {
+                        let mut wire = [0; 12];
+                        wire[..4].copy_from_slice(&source);
+                        wire[4..8].copy_from_slice(&destination);
+                        wire[9] = protocol;
+                        wire[10..].copy_from_slice(&length.to_be_bytes());
+                        assert_eq!(
+                            ipv4_seed(
+                                Ipv4Address::new(source[0], source[1], source[2], source[3]),
+                                Ipv4Address::new(
+                                    destination[0],
+                                    destination[1],
+                                    destination[2],
+                                    destination[3],
+                                ),
+                                protocol,
+                                length,
+                            ),
+                            sum_words(&wire, 0)
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn ipv4_seed_matches_wire_header() {

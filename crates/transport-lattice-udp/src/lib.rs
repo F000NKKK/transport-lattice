@@ -41,6 +41,7 @@ pub struct UdpDatagramRef<'a> {
 
 impl<'a> UdpDatagramRef<'a> {
     /// Checks the header and declared length, excluding trailing bytes.
+    #[inline]
     pub fn parse(bytes: &'a [u8]) -> Result<Self, DatagramError> {
         if bytes.len() < HEADER_LEN {
             return Err(DatagramError::Truncated);
@@ -57,6 +58,7 @@ impl<'a> UdpDatagramRef<'a> {
     }
 
     /// Verifies the checksum using the IPv4 pseudo-header. A zero wire checksum is permitted.
+    #[inline]
     pub fn verify_ipv4(&self, source: Ipv4Address, destination: Ipv4Address) -> bool {
         let Ok(length) = u16::try_from(self.bytes.len()) else {
             return false;
@@ -66,6 +68,7 @@ impl<'a> UdpDatagramRef<'a> {
     }
 
     /// Verifies the checksum using effective IPv6 upper-layer addresses.
+    #[inline]
     pub fn verify_ipv6(&self, source: Ipv6Address, destination: Ipv6Address) -> bool {
         let Ok(length) = u32::try_from(self.bytes.len()) else {
             return false;

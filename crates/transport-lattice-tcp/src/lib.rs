@@ -3282,6 +3282,7 @@ pub struct TcpSegmentRef<'a> {
 
 impl<'a> TcpSegmentRef<'a> {
     /// Validates the fixed header and data offset.
+    #[inline]
     pub fn parse(bytes: &'a [u8]) -> Result<Self, SegmentError> {
         if bytes.len() < MIN_HEADER_LEN {
             return Err(SegmentError::Truncated);
@@ -3297,6 +3298,7 @@ impl<'a> TcpSegmentRef<'a> {
     }
 
     /// Verifies the checksum using the IPv4 pseudo-header.
+    #[inline]
     pub fn verify_ipv4(&self, source: Ipv4Address, destination: Ipv4Address) -> bool {
         let Ok(length) = u16::try_from(self.bytes.len()) else {
             return false;
@@ -3305,6 +3307,7 @@ impl<'a> TcpSegmentRef<'a> {
     }
 
     /// Verifies the checksum using effective IPv6 upper-layer addresses.
+    #[inline]
     pub fn verify_ipv6(&self, source: Ipv6Address, destination: Ipv6Address) -> bool {
         let Ok(length) = u32::try_from(self.bytes.len()) else {
             return false;
