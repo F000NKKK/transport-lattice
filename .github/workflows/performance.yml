@@ -70,3 +70,33 @@ jobs:
         with:
           name: udp-batch-${{ matrix.os }}
           path: udp-batch.csv
+  udp-windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100"
+      - name: Record Windows and CPU
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber
+          Get-CimInstance Win32_Processor | Select-Object Name, Architecture, NumberOfLogicalProcessors
+      - name: Verify native UDP operations
+        run: cargo test -p transport-lattice-backend-windows
+      - name: Compare ordinary UDP, USO and URO
+        shell: pwsh
+        run: |
+          cargo test --release -p transport-lattice-backend-windows udp_offload_benchmark -- --ignored --nocapture | Tee-Object -FilePath udp-windows.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $rows = Get-Content udp-windows.log | Where-Object { $_ -match '^(family,payload_bytes,|(?:127\.0\.0\.1:0|\[::1\]:0),)' }
+          if ($rows.Count -lt 2) { throw "No benchmark measurements produced" }
+          $rows | Set-Content -Encoding utf8 udp-windows.csv
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: udp-windows
+          path: |
+            udp-windows.csv
+            udp-windows.log
