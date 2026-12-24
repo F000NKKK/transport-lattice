@@ -113,6 +113,13 @@ jobs:
           sw_vers
           uname -a
           sysctl -n hw.model hw.ncpu
+      - name: Diagnose Darwin receive ABI in C and Rust
+        run: |
+          set -o pipefail
+          clang -std=c11 -Wall -Wextra -Werror benchmarks/darwin-abi/recvmsg_x.c -o /tmp/recvmsg-x-probe
+          /tmp/recvmsg-x-probe | tee darwin-abi.log
+          cargo test -p transport-lattice-backend-darwin extended_datagram_abi_discovery -- --nocapture
+          cargo test -p transport-lattice-backend-darwin extended_receive_preserves_boundaries -- --ignored --nocapture 2>&1 | tee -a darwin-abi.log || echo "Rust receive diagnostic failed; inspect log"
       - name: Compare ordinary and native batch UDP send
         run: |
           set -o pipefail
@@ -126,6 +133,7 @@ jobs:
           path: |
             udp-darwin.csv
             udp-darwin.log
+            darwin-abi.log
   tcp-receive:
     strategy:
       fail-fast: false

@@ -49,7 +49,17 @@ fn extended_datagram_abi_discovery() {
         receive.is_some()
     );
     assert_eq!(size_of::<Message>(), 56);
+    assert_eq!(align_of::<Message>(), 8);
+    assert_eq!(std::mem::offset_of!(Message, name), 0);
+    assert_eq!(std::mem::offset_of!(Message, name_len), 8);
+    assert_eq!(std::mem::offset_of!(Message, iov), 16);
+    assert_eq!(std::mem::offset_of!(Message, iov_len), 24);
+    assert_eq!(std::mem::offset_of!(Message, control), 32);
+    assert_eq!(std::mem::offset_of!(Message, control_len), 40);
+    assert_eq!(std::mem::offset_of!(Message, flags), 44);
     assert_eq!(std::mem::offset_of!(Message, data_len), 48);
+    assert_eq!(size_of::<IoVec>(), 16);
+    assert_eq!(align_of::<IoVec>(), 8);
 }
 
 #[repr(C)]
@@ -175,7 +185,7 @@ fn recv_batch(
 }
 
 #[test]
-#[ignore = "private Darwin ABI can silently truncate datagrams; diagnostic only"]
+#[ignore = "extended receive truncation semantics under investigation"]
 fn extended_receive_preserves_boundaries() -> std::io::Result<()> {
     use std::{
         io,
@@ -231,7 +241,7 @@ impl transport_lattice_backend_native::acceleration::UdpAcceleration for DarwinU
     type CoalescedState = ();
 
     fn capabilities(_socket: &std::net::UdpSocket) -> UdpCapabilities {
-        // Receive remains disabled: some Darwin kernels omit MSG_TRUNC.
+        // Receive remains disabled: truncation semantics are not yet validated.
         if batch_symbols().0.is_some() {
             UdpCapabilities::BATCH_SEND
         } else {

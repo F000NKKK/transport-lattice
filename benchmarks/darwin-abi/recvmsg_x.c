@@ -1,0 +1,58 @@
+#include <sys/socket.h>
+#include <sys/uio.h>
+#include <netinet/in.h>
+#include <dlfcn.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <errno.h>
+
+/* XNU extended message layout; use the SDK declaration when exposed. */
+struct probe_message {
+    struct msghdr header;
+    size_t data_len;
+};
+typedef ssize_t (*receive_fn)(int, struct probe_message *, unsigned int, int);
+
+static void require(int ok, const char *what) {
+    if (!ok) { perror(what); exit(1); }
+}
+
+int main(void) {
+    receive_fn receive = (receive_fn)dlsym(RTLD_DEFAULT, "recvmsg_x");
+    require(receive != NULL, "dlsym");
+    printf("C layout: size=%zu align=%zu data_len=%zu flags=%zu iov=%zu MSG_TRUNC=%#x MSG_DONTWAIT=%#x\n",
+           sizeof(struct probe_message), _Alignof(struct probe_message),
+           offsetof(struct probe_message, data_len), offsetof(struct msghdr, msg_flags),
+           offsetof(struct msghdr, msg_iov), MSG_TRUNC, MSG_DONTWAIT);
+    int rx = socket(AF_INET, SOCK_DGRAM, 0), tx = socket(AF_INET, SOCK_DGRAM, 0);
+    require(rx >= 0 && tx >= 0, "socket");
+    struct sockaddr_in addr = { .sin_len = sizeof(addr), .sin_family = AF_INET,
+                                .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    require(bind(rx, (struct sockaddr *)&addr, sizeof(addr)) == 0, "bind");
+    socklen_t len = sizeof(addr);
+    require(getsockname(rx, (struct sockaddr *)&addr, &len) == 0, "getsockname");
+    require(connect(tx, (struct sockaddr *)&addr, len) == 0, "connect");
+    const char *payloads[] = {"abc", "oversized", "tail", ""};
+    for (int mode = 0; mode < 2; ++mode) {
+        for (size_t i = 0; i < 4; ++i) {
+            require(send(tx, payloads[i], strlen(payloads[i]), 0) == (ssize_t)strlen(payloads[i]), "send");
+        }
+        for (size_t i = 0; i < 4; ++i) {
+            char buffer[4] = {0};
+            struct iovec vec = { .iov_base = buffer, .iov_len = sizeof(buffer) };
+            struct probe_message msg = { .header = { .msg_iov = &vec, .msg_iovlen = 1 } };
+            ssize_t n = mode ? receive(rx, &msg, 1, MSG_DONTWAIT) : recvmsg(rx, &msg.header, MSG_DONTWAIT);
+            require(n >= 0, "receive");
+            require(!mode || n == 1, "batch count");
+            printf("C mode=%s input=%zu copied=%zu flags=%#x trunc=%d\n",
+                   mode ? "extended" : "ordinary", strlen(payloads[i]),
+                   mode ? msg.data_len : (size_t)n, msg.header.msg_flags,
+                   !!(msg.header.msg_flags & MSG_TRUNC));
+        }
+    }
+    close(rx); close(tx);
+    return 0;
+}
