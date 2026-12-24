@@ -18,16 +18,20 @@ pub use tcp::{TcpConnection, TcpListener, TcpReadHalf, TcpWriteHalf};
 pub use udp::{CoalescedUdpSocket, ConnectedUdpSocket, UdpSocket};
 
 /// Native provider for TCP connections, listeners and UDP sockets.
-#[derive(Clone)]
-pub struct NativeProvider {
+pub struct NativeProvider<D = acceleration::NoUdpAcceleration> {
     reactor: Reactor,
+    driver: std::marker::PhantomData<D>,
 }
 
-impl NativeProvider {
+impl<D: acceleration::UdpAcceleration> NativeProvider<D> {
     /// Uses an application-owned Async Lattice reactor.
     pub fn new(reactor: Reactor) -> Self {
-        Self { reactor }
+        Self { reactor, driver: std::marker::PhantomData }
     }
+}
+
+impl<D: acceleration::UdpAcceleration> Clone for NativeProvider<D> {
+    fn clone(&self) -> Self { Self::new(self.reactor.clone()) }
 }
 
 #[cfg(test)]

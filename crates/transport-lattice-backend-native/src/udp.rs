@@ -10,21 +10,14 @@ use transport_lattice_platform::{
 
 use crate::{NativeProvider, sys::recv_datagram};
 
-#[cfg(target_os = "linux")]
-mod linux;
-#[cfg(target_os = "linux")]
-#[cfg(test)]
-pub(crate) use linux::send_segmented_linux;
-#[cfg(target_os = "linux")]
-use linux::LinuxUdpAcceleration;
-#[cfg(target_os = "linux")]
-use crate::acceleration::UdpAcceleration;
+use crate::acceleration::{NoUdpAcceleration, UdpAcceleration};
+use std::marker::PhantomData;
 
 /// Native UDP socket. The native receive path distinguishes truncated packets
 /// from exact-fit packets without a temporary payload allocation.
 pub struct UdpSocket(Registered<StdUdpSocket>);
 
-impl UdpBind for NativeProvider {
+impl<D: UdpAcceleration> UdpBind for NativeProvider<D> {
     type Socket = UdpSocket;
 
     async fn bind(&self, local: SocketAddr) -> io::Result<Self::Socket> {
@@ -64,20 +57,20 @@ impl transport_lattice_platform::UdpSocket for UdpSocket {
 }
 
 /// Connected native UDP socket. The kernel filters incoming peers.
-pub struct ConnectedUdpSocket(Registered<StdUdpSocket>);
+pub struct ConnectedUdpSocket<D = NoUdpAcceleration>(Registered<StdUdpSocket>, PhantomData<D>);
 
-impl UdpConnect for NativeProvider {
-    type Socket = ConnectedUdpSocket;
+impl<D: UdpAcceleration> UdpConnect for NativeProvider<D> {
+    type Socket = ConnectedUdpSocket<D>;
 
     async fn connect(&self, local: SocketAddr, remote: SocketAddr) -> io::Result<Self::Socket> {
         let socket = StdUdpSocket::bind(local)?;
         socket.set_nonblocking(true)?;
         socket.connect(remote)?;
-        Ok(ConnectedUdpSocket(self.reactor.register(socket)?))
+        Ok(ConnectedUdpSocket(self.reactor.register(socket)?, PhantomData))
     }
 }
 
-impl ConnectedContract for ConnectedUdpSocket {
+impl<D: UdpAcceleration> ConnectedContract for ConnectedUdpSocket<D> {
     fn local_addr(&self) -> io::Result<SocketAddr> {
         self.0.get_ref().local_addr()
     }
@@ -122,9 +115,8 @@ where
         .await
 }
 
-#[cfg(target_os = "linux")]
-impl ConnectedUdpSocket {
-    /// Sends a UDP segmentation offload request to the Linux kernel.
+impl<D: UdpAcceleration> ConnectedUdpSocket<D> {
+    /// Sends a native UDP segmentation request.
     ///
     /// Each resulting datagram contains at most `segment_size` payload bytes.
     /// The kernel may segment in software or delegate to the network device.
@@ -136,7 +128,7 @@ impl ConnectedUdpSocket {
         }
         let written = self
             .0
-            .write_with(|socket| LinuxUdpAcceleration::send_segmented(socket, data, segment_size))
+            .write_with(|socket| D::send_segmented(socket, data, segment_size))
             .await?;
         if written != data.len() {
             return Err(io::ErrorKind::WriteZero.into());
@@ -147,28 +139,26 @@ impl ConnectedUdpSocket {
 
 /// Dedicated connected UDP receiver with native coalescing enabled.
 /// Ordinary receive methods are deliberately not exposed.
-pub struct CoalescedUdpSocket(ConnectedUdpSocket);
+pub struct CoalescedUdpSocket<D = NoUdpAcceleration>(ConnectedUdpSocket<D>);
 
-#[cfg(target_os = "linux")]
-impl ConnectedUdpSocket {
-    /// Consumes the ordinary socket and enables Linux UDP GRO.
-    fn into_gro(self) -> io::Result<CoalescedUdpSocket> {
-        LinuxUdpAcceleration::enable_coalescing(self.0.get_ref())?;
+impl<D: UdpAcceleration> ConnectedUdpSocket<D> {
+    /// Consumes the ordinary socket and enables native coalescing.
+    fn enable_coalesced_native(self) -> io::Result<CoalescedUdpSocket<D>> {
+        D::enable_coalescing(self.0.get_ref())?;
         Ok(CoalescedUdpSocket(self))
     }
 }
 
-impl CoalescedUdpSocket {
+impl<D: UdpAcceleration> CoalescedUdpSocket<D> {
     /// Receives a coalesced payload without allocating or copying in userspace.
     /// Truncated payload or ancillary metadata is rejected.
-    #[cfg(target_os = "linux")]
     async fn receive_native(&self, buffer: &mut [u8]) -> io::Result<CoalescedDatagrams> {
         if buffer.is_empty() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         self.0
             .0
-            .read_with(|socket| LinuxUdpAcceleration::recv_coalesced(socket, buffer))
+            .read_with(|socket| D::recv_coalesced(socket, buffer))
             .await
     }
 
@@ -183,19 +173,18 @@ impl CoalescedUdpSocket {
     }
 }
 
-impl NativeProvider {
+impl<D: UdpAcceleration> NativeProvider<D> {
     /// Registers an application-owned connected UDP socket with this reactor.
     /// Ownership transfers to the provider and nonblocking mode is enabled.
-    pub fn adopt_connected_udp(&self, socket: StdUdpSocket) -> io::Result<ConnectedUdpSocket> {
+    pub fn adopt_connected_udp(&self, socket: StdUdpSocket) -> io::Result<ConnectedUdpSocket<D>> {
         socket.peer_addr()?;
         socket.set_nonblocking(true)?;
-        Ok(ConnectedUdpSocket(self.reactor.register(socket)?))
+        Ok(ConnectedUdpSocket(self.reactor.register(socket)?, PhantomData))
     }
 }
 
-#[cfg(target_os = "linux")]
-impl ConnectedUdpSocket {
-    /// Sends a prefix of independent datagrams in one Linux sendmmsg call.
+impl<D: UdpAcceleration> ConnectedUdpSocket<D> {
+    /// Sends a prefix of independent datagrams through the backend.
     ///
     /// Returns the number accepted by the kernel; callers must retry only
     /// the remaining suffix. Empty datagrams are supported. At most 64
@@ -205,7 +194,7 @@ impl ConnectedUdpSocket {
             return Ok(0);
         }
         self.0
-            .write_with(|socket| LinuxUdpAcceleration::send_batch(socket, packets))
+            .write_with(|socket| D::send_batch(socket, packets))
             .await
     }
 }
@@ -215,58 +204,34 @@ use transport_lattice_platform::acceleration::{
     EnableCoalescedReceive, UdpCapabilities,
 };
 
-impl CapabilityProvider for ConnectedUdpSocket {
+impl<D: UdpAcceleration> CapabilityProvider for ConnectedUdpSocket<D> {
     type Set = UdpCapabilities;
 
     fn capabilities(&self) -> Self::Set {
-        #[cfg(target_os = "linux")]
-        {
-            LinuxUdpAcceleration::capabilities(self.0.get_ref())
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            UdpCapabilities::empty()
-        }
+        D::capabilities(self.0.get_ref())
     }
 }
 
-impl AcceleratedUdpSend for ConnectedUdpSocket {
-    #[cfg(target_os = "linux")]
+impl<D: UdpAcceleration> AcceleratedUdpSend for ConnectedUdpSocket<D> {
     async fn send_segmented(&self, payload: &[u8], segment_size: u16) -> io::Result<()> {
-        ConnectedUdpSocket::send_segmented_native(self, payload, segment_size).await
+        self.send_segmented_native(payload, segment_size).await
     }
 
-    #[cfg(target_os = "linux")]
     async fn send_batch(&self, packets: &[&[u8]]) -> io::Result<usize> {
-        ConnectedUdpSocket::send_batch_native(self, packets).await
+        self.send_batch_native(packets).await
     }
 }
 
-impl EnableCoalescedReceive for ConnectedUdpSocket {
-    type Receiver = CoalescedUdpSocket;
+impl<D: UdpAcceleration> EnableCoalescedReceive for ConnectedUdpSocket<D> {
+    type Receiver = CoalescedUdpSocket<D>;
 
     fn into_coalesced(self) -> io::Result<Self::Receiver> {
-        #[cfg(target_os = "linux")]
-        {
-            self.into_gro()
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            Err(io::ErrorKind::Unsupported.into())
-        }
+        self.enable_coalesced_native()
     }
 }
 
-impl CoalescedUdpReceive for CoalescedUdpSocket {
+impl<D: UdpAcceleration> CoalescedUdpReceive for CoalescedUdpSocket<D> {
     async fn recv_coalesced(&self, buffer: &mut [u8]) -> io::Result<CoalescedDatagrams> {
-        #[cfg(target_os = "linux")]
-        {
-            self.receive_native(buffer).await
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = buffer;
-            Err(io::ErrorKind::Unsupported.into())
-        }
+        self.receive_native(buffer).await
     }
 }

@@ -51,12 +51,12 @@ jobs:
           lscpu
       - name: Verify UDP segmentation
         run: |
-          cargo test -p transport-lattice-backend-native udp_segmentation_preserves_datagrams_and_short_tail
-          cargo test -p transport-lattice-backend-native udp_gro_preserves_gso_payload_and_ordinary_datagrams
+          cargo test -p transport-lattice-backend-linux udp_segmentation_preserves_datagrams_and_short_tail
+          cargo test -p transport-lattice-backend-linux udp_gro_preserves_gso_payload_and_ordinary_datagrams
       - name: Compare ordinary UDP and GSO loopback
         run: |
           set -o pipefail
-          cargo run --release -p transport-lattice-backend-native --example udp_gso_bench | tee udp-gso.csv
+          cargo run --release -p transport-lattice-backend-linux --example udp_gso_bench | tee udp-gso.csv
       - uses: actions/upload-artifact@v4
         with:
           name: udp-gso-${{ matrix.os }}

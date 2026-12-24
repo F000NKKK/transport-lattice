@@ -43,6 +43,7 @@ POLICY = {
     FACADE: {*(edge(name) for name in (MODEL, TCP, UDP, PLATFORM)),
              *(edge(name, target(os), True) for os, name in BACKENDS.items())},
     **{name: {edge(NATIVE, target(os))} for os, name in BACKENDS.items()},
+    BACKENDS['linux']: {edge(NATIVE, target('linux')), edge(PLATFORM, target('linux')), edge('libc', target('linux'))},
 }
 FEATURES = {
     PLATFORM: {os: {f"{ASYNC}/{os}"} for os in BACKENDS},
@@ -51,7 +52,7 @@ FEATURES = {
                 for os, name in BACKENDS.items()}},
 }
 DEP_FEATURES = {(NATIVE, edge(ASYNC, target(os))): {os} for os in BACKENDS}
-NO_DEFAULTS = set()
+NO_DEFAULTS = {(PLATFORM, edge('cap-potentia-core'))}
 
 
 def violations(metadata):

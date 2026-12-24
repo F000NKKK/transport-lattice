@@ -79,7 +79,7 @@ impl AsyncWrite for TcpWriteHalf {
     }
 }
 
-impl TcpConnector for NativeProvider {
+impl<D: crate::acceleration::UdpAcceleration> TcpConnector for NativeProvider<D> {
     type Connection = TcpConnection;
 
     async fn connect(&self, remote: SocketAddr) -> io::Result<Self::Connection> {
@@ -89,7 +89,7 @@ impl TcpConnector for NativeProvider {
     }
 }
 
-impl TcpBind for NativeProvider {
+impl<D: crate::acceleration::UdpAcceleration> TcpBind for NativeProvider<D> {
     type Listener = TcpListener;
 
     async fn bind(&self, local: SocketAddr) -> io::Result<Self::Listener> {

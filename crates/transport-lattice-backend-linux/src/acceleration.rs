@@ -152,9 +152,9 @@ pub(super) fn enable_coalescing(socket: &StdUdpSocket) -> io::Result<()> {
 }
 
 /// Linux implementation of the shared nonblocking acceleration boundary.
-pub(crate) struct LinuxUdpAcceleration;
+pub struct LinuxUdpAcceleration;
 
-impl crate::acceleration::UdpAcceleration for LinuxUdpAcceleration {
+impl transport_lattice_backend_native::acceleration::UdpAcceleration for LinuxUdpAcceleration {
     fn capabilities(socket: &StdUdpSocket) -> transport_lattice_platform::acceleration::UdpCapabilities {
         use transport_lattice_platform::acceleration::UdpCapabilities;
         let mut capabilities = UdpCapabilities::BATCH_SEND;

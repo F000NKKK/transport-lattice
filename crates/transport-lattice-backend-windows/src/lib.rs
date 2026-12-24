@@ -3,7 +3,10 @@
 #![warn(missing_docs)]
 
 pub use transport_lattice_backend_native::{
-    ConnectedUdpSocket as WindowsConnectedUdpSocket, NativeProvider as WindowsProvider, Reactor,
+    ConnectedUdpSocket as WindowsConnectedUdpSocket, Reactor,
     TcpConnection as WindowsTcpConnection, TcpListener as WindowsTcpListener, TcpReadHalf,
     TcpWriteHalf, UdpSocket as WindowsUdpSocket,
 };
+
+/// Native provider for this platform.
+pub type WindowsProvider = transport_lattice_backend_native::NativeProvider<transport_lattice_backend_native::acceleration::NoUdpAcceleration>;
