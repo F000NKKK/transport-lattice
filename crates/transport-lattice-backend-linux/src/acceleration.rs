@@ -40,8 +40,10 @@ pub(crate) fn send_segmented_linux(
     }
 }
 
-
-pub(super) fn recv_gro_linux(socket: &StdUdpSocket, buffer: &mut [u8]) -> io::Result<CoalescedDatagrams> {
+pub(super) fn recv_gro_linux(
+    socket: &StdUdpSocket,
+    buffer: &mut [u8],
+) -> io::Result<CoalescedDatagrams> {
     use std::{mem, os::fd::AsRawFd, ptr};
     let mut control = [0usize; 16];
     let mut iov = libc::iovec {
@@ -83,7 +85,6 @@ pub(super) fn recv_gro_linux(socket: &StdUdpSocket, buffer: &mut [u8]) -> io::Re
     }
 }
 
-
 pub(super) fn send_batch_linux(socket: &StdUdpSocket, packets: &[&[u8]]) -> io::Result<usize> {
     use std::{mem, os::fd::AsRawFd};
     const LIMIT: usize = 64;
@@ -114,7 +115,6 @@ pub(super) fn send_batch_linux(socket: &StdUdpSocket, packets: &[&[u8]]) -> io::
     }
 }
 
-
 pub(super) fn udp_option_supported(socket: &StdUdpSocket, option: libc::c_int) -> bool {
     use std::{mem, os::fd::AsRawFd};
     let mut value: libc::c_int = 0;
@@ -130,7 +130,6 @@ pub(super) fn udp_option_supported(socket: &StdUdpSocket, option: libc::c_int) -
         ) == 0
     }
 }
-
 
 pub(super) fn enable_coalescing(socket: &StdUdpSocket) -> io::Result<()> {
     use std::{mem, os::fd::AsRawFd};
@@ -155,7 +154,9 @@ pub(super) fn enable_coalescing(socket: &StdUdpSocket) -> io::Result<()> {
 pub struct LinuxUdpAcceleration;
 
 impl transport_lattice_backend_native::acceleration::UdpAcceleration for LinuxUdpAcceleration {
-    fn capabilities(socket: &StdUdpSocket) -> transport_lattice_platform::acceleration::UdpCapabilities {
+    fn capabilities(
+        socket: &StdUdpSocket,
+    ) -> transport_lattice_platform::acceleration::UdpCapabilities {
         use transport_lattice_platform::acceleration::UdpCapabilities;
         let mut capabilities = UdpCapabilities::BATCH_SEND;
         if udp_option_supported(socket, 103) {
@@ -167,7 +168,11 @@ impl transport_lattice_backend_native::acceleration::UdpAcceleration for LinuxUd
         capabilities
     }
 
-    fn send_segmented(socket: &StdUdpSocket, payload: &[u8], segment_size: u16) -> io::Result<usize> {
+    fn send_segmented(
+        socket: &StdUdpSocket,
+        payload: &[u8],
+        segment_size: u16,
+    ) -> io::Result<usize> {
         send_segmented_linux(socket, payload, segment_size)
     }
 

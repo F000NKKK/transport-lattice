@@ -1,5 +1,5 @@
-use std::time::{Duration, Instant};
 use crate::{LinuxProvider, Reactor};
+use std::time::{Duration, Instant};
 use transport_lattice_platform::{ConnectedUdpSocket, UdpBind, UdpConnect, UdpSocket};
 #[cfg(target_os = "linux")]
 #[test]
@@ -53,7 +53,10 @@ fn udp_gro_preserves_gso_payload_and_ordinary_datagrams() {
                     .unwrap()
                     .into_coalesced()
                     .unwrap();
-                sender.send_to(b"ordinary", receiver.local_addr().unwrap()).await.unwrap();
+                sender
+                    .send_to(b"ordinary", receiver.local_addr().unwrap())
+                    .await
+                    .unwrap();
                 let mut buffer = [0u8; 8192];
                 let received = receiver.recv_coalesced(&mut buffer).await.unwrap();
                 assert_eq!(received.segment_size, None);
@@ -85,7 +88,11 @@ fn udp_gro_preserves_gso_payload_and_ordinary_datagrams() {
                 assert_eq!(datagrams, 4);
                 first.send(b"oversized").unwrap();
                 assert_eq!(
-                    receiver.recv_coalesced(&mut buffer[..2]).await.unwrap_err().kind(),
+                    receiver
+                        .recv_coalesced(&mut buffer[..2])
+                        .await
+                        .unwrap_err()
+                        .kind(),
                     std::io::ErrorKind::InvalidData
                 );
             }
@@ -126,4 +133,6 @@ fn udp_batch_preserves_variable_lengths_and_empty_datagrams() {
 }
 
 #[cfg(target_os = "linux")]
-use transport_lattice_platform::acceleration::{AcceleratedUdpSend, CoalescedUdpReceive, EnableCoalescedReceive};
+use transport_lattice_platform::acceleration::{
+    AcceleratedUdpSend, CoalescedUdpReceive, EnableCoalescedReceive,
+};

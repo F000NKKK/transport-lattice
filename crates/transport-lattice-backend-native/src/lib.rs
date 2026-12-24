@@ -26,12 +26,17 @@ pub struct NativeProvider<D = acceleration::NoUdpAcceleration> {
 impl<D: acceleration::UdpAcceleration> NativeProvider<D> {
     /// Uses an application-owned Async Lattice reactor.
     pub fn new(reactor: Reactor) -> Self {
-        Self { reactor, driver: std::marker::PhantomData }
+        Self {
+            reactor,
+            driver: std::marker::PhantomData,
+        }
     }
 }
 
 impl<D: acceleration::UdpAcceleration> Clone for NativeProvider<D> {
-    fn clone(&self) -> Self { Self::new(self.reactor.clone()) }
+    fn clone(&self) -> Self {
+        Self::new(self.reactor.clone())
+    }
 }
 
 #[cfg(test)]

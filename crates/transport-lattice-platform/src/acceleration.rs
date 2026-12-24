@@ -86,7 +86,10 @@ mod tests {
 
     fn ready<T>(future: impl Future<Output = T>) -> T {
         let mut future = std::pin::pin!(future);
-        match future.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+        match future
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        {
             Poll::Ready(value) => value,
             Poll::Pending => panic!("unsupported operation suspended"),
         }
@@ -98,7 +101,9 @@ mod tests {
         assert!(!socket.supports(UdpCapabilities::SEGMENTED_SEND));
         assert!(!socket.supports(UdpCapabilities::BATCH_SEND));
         assert_eq!(
-            ready(socket.send_segmented(b"payload", 4)).unwrap_err().kind(),
+            ready(socket.send_segmented(b"payload", 4))
+                .unwrap_err()
+                .kind(),
             io::ErrorKind::Unsupported
         );
         assert_eq!(

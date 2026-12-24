@@ -3,10 +3,11 @@
 #![warn(missing_docs)]
 
 pub use transport_lattice_backend_native::{
-    ConnectedUdpSocket as DarwinConnectedUdpSocket, Reactor,
-    TcpConnection as DarwinTcpConnection, TcpListener as DarwinTcpListener, TcpReadHalf,
-    TcpWriteHalf, UdpSocket as DarwinUdpSocket,
+    ConnectedUdpSocket as DarwinConnectedUdpSocket, Reactor, TcpConnection as DarwinTcpConnection,
+    TcpListener as DarwinTcpListener, TcpReadHalf, TcpWriteHalf, UdpSocket as DarwinUdpSocket,
 };
 
 /// Native provider for this platform.
-pub type DarwinProvider = transport_lattice_backend_native::NativeProvider<transport_lattice_backend_native::acceleration::NoUdpAcceleration>;
+pub type DarwinProvider = transport_lattice_backend_native::NativeProvider<
+    transport_lattice_backend_native::acceleration::NoUdpAcceleration,
+>;

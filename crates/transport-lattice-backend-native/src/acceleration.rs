@@ -1,7 +1,9 @@
 //! Backend injection boundary for native UDP acceleration.
 
 use std::{io, net::UdpSocket};
-use transport_lattice_platform::acceleration::{CapabilitySet, CoalescedDatagrams, UdpCapabilities};
+use transport_lattice_platform::acceleration::{
+    CapabilitySet, CoalescedDatagrams, UdpCapabilities,
+};
 
 /// Nonblocking native operations supplied by an OS backend.
 ///
@@ -33,10 +35,7 @@ pub trait UdpAcceleration: Send + Sync + 'static {
     }
 
     /// Receives a coalesced payload into caller-owned storage.
-    fn recv_coalesced(
-        _socket: &UdpSocket,
-        _buffer: &mut [u8],
-    ) -> io::Result<CoalescedDatagrams> {
+    fn recv_coalesced(_socket: &UdpSocket, _buffer: &mut [u8]) -> io::Result<CoalescedDatagrams> {
         Err(io::ErrorKind::Unsupported.into())
     }
 }

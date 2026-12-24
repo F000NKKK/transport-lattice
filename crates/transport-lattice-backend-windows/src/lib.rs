@@ -9,4 +9,6 @@ pub use transport_lattice_backend_native::{
 };
 
 /// Native provider for this platform.
-pub type WindowsProvider = transport_lattice_backend_native::NativeProvider<transport_lattice_backend_native::acceleration::NoUdpAcceleration>;
+pub type WindowsProvider = transport_lattice_backend_native::NativeProvider<
+    transport_lattice_backend_native::acceleration::NoUdpAcceleration,
+>;

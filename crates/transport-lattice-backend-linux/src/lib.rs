@@ -3,8 +3,7 @@
 #![warn(missing_docs)]
 
 pub use transport_lattice_backend_native::{
-    Reactor,
-    TcpConnection as LinuxTcpConnection, TcpListener as LinuxTcpListener, TcpReadHalf,
+    Reactor, TcpConnection as LinuxTcpConnection, TcpListener as LinuxTcpListener, TcpReadHalf,
     TcpWriteHalf, UdpSocket as LinuxUdpSocket,
 };
 
@@ -14,7 +13,8 @@ pub use acceleration::LinuxUdpAcceleration;
 /// Linux native provider with UDP acceleration.
 pub type LinuxProvider = transport_lattice_backend_native::NativeProvider<LinuxUdpAcceleration>;
 /// Connected Linux UDP socket.
-pub type LinuxConnectedUdpSocket = transport_lattice_backend_native::ConnectedUdpSocket<LinuxUdpAcceleration>;
+pub type LinuxConnectedUdpSocket =
+    transport_lattice_backend_native::ConnectedUdpSocket<LinuxUdpAcceleration>;
 
 #[cfg(test)]
 mod tests;

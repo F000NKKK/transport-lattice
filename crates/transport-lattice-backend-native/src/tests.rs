@@ -223,7 +223,8 @@ fn tcp_round_trip_between_two_native_workers() {
     let (done, completed) = mpsc::channel();
     let server_done = done.clone();
 
-    let provider = NativeProvider::<crate::acceleration::NoUdpAcceleration>::new(server.reactor().clone());
+    let provider =
+        NativeProvider::<crate::acceleration::NoUdpAcceleration>::new(server.reactor().clone());
     server.spawn_task(async move {
         let listener = TcpBind::bind(&provider, "127.0.0.1:0".parse().unwrap())
             .await
@@ -240,7 +241,8 @@ fn tcp_round_trip_between_two_native_workers() {
         server_done.send(thread::current().id()).unwrap();
     });
 
-    let provider = NativeProvider::<crate::acceleration::NoUdpAcceleration>::new(client.reactor().clone());
+    let provider =
+        NativeProvider::<crate::acceleration::NoUdpAcceleration>::new(client.reactor().clone());
     client.spawn_task(async move {
         let connection = TcpConnector::connect(&provider, address.await.unwrap())
             .await
@@ -261,4 +263,3 @@ fn tcp_round_trip_between_two_native_workers() {
     assert_ne!(server_or_client, other);
     owner.shutdown().unwrap();
 }
-
