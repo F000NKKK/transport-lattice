@@ -205,8 +205,31 @@ fn recv_msg_function(socket: &UdpSocket) -> io::Result<RecvMsg> {
 }
 
 #[cfg(test)]
-fn receive_coalesced(socket: &UdpSocket, payload: &mut [u8]) -> io::Result<(usize, Option<usize>)> {
-    let receive = recv_msg_function(socket)?;
+struct CoalescedReceiver<'a> {
+    socket: &'a UdpSocket,
+    receive: RecvMsg,
+}
+
+#[cfg(test)]
+impl<'a> CoalescedReceiver<'a> {
+    fn new(socket: &'a UdpSocket) -> io::Result<Self> {
+        Ok(Self {
+            socket,
+            receive: recv_msg_function(socket)?,
+        })
+    }
+
+    fn recv(&self, payload: &mut [u8]) -> io::Result<(usize, Option<usize>)> {
+        receive_coalesced(self.socket, self.receive, payload)
+    }
+}
+
+#[cfg(test)]
+fn receive_coalesced(
+    socket: &UdpSocket,
+    receive: RecvMsg,
+    payload: &mut [u8],
+) -> io::Result<(usize, Option<usize>)> {
     let mut control = [0usize; 16];
     let mut buffer = WsaBuf {
         len: u32::try_from(payload.len()).map_err(|_| io::ErrorKind::InvalidInput)?,
@@ -318,11 +341,14 @@ mod tests {
         receiver.connect(sender.local_addr()?)?;
         sender.connect(receiver.local_addr()?)?;
         receiver.set_read_timeout(Some(Duration::from_secs(2)))?;
-        sender.send(b"ordinary")?;
+        let receiver = CoalescedReceiver::new(&receiver)?;
         let mut buffer = [0u8; 128];
-        let (len, segment) = receive_coalesced(&receiver, &mut buffer)?;
-        assert_eq!(&buffer[..len], b"ordinary");
-        assert_eq!(segment, None);
+        for payload in [b"ordinary".as_slice(), b"second", b""] {
+            sender.send(payload)?;
+            let (len, segment) = receiver.recv(&mut buffer)?;
+            assert_eq!(&buffer[..len], payload);
+            assert_eq!(segment, None);
+        }
         Ok(())
     }
 
