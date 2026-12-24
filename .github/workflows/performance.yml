@@ -119,9 +119,12 @@ jobs:
           clang -std=c11 -Wall -Wextra -Werror benchmarks/darwin-abi/recvmsg_x.c -o /tmp/recvmsg-x-probe
           /tmp/recvmsg-x-probe 2>&1 | tee darwin-abi.log || echo "C receive diagnostic failed; inspect log"
           cargo test -p transport-lattice-backend-darwin extended_datagram_abi_discovery -- --nocapture
-          cargo test -p transport-lattice-backend-darwin extended_receive_preserves_boundaries -- --ignored --nocapture 2>&1 | tee -a darwin-abi.log || echo "Rust receive diagnostic failed; inspect log"
-          cargo test -p transport-lattice-backend-darwin extended_receive_preserves_unfilled_slots -- --ignored --nocapture 2>&1 | tee -a darwin-abi.log || echo "Rust partial receive diagnostic failed; inspect log"
+          status=0
+          cargo test -p transport-lattice-backend-darwin extended_receive_preserves_boundaries -- --ignored --nocapture 2>&1 | tee -a darwin-abi.log || status=1
+          cargo test -p transport-lattice-backend-darwin extended_receive_preserves_unfilled_slots -- --ignored --nocapture 2>&1 | tee -a darwin-abi.log || status=1
+          exit "$status"
       - name: Compare ordinary and native batch UDP send
+        if: always()
         run: |
           set -o pipefail
           cargo test --release -p transport-lattice-backend-darwin udp_batch_benchmark -- --ignored --nocapture | tee udp-darwin.log
