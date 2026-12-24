@@ -77,6 +77,47 @@ pub struct ReceiveSlot<'a> {
     pub truncated: bool,
 }
 
+/// Owned receive storage with a logical capacity independent of physical padding.
+pub struct OwnedReceiveSlot {
+    storage: Vec<u8>,
+    capacity: usize,
+    /// Number of payload bytes received.
+    pub len: usize,
+    /// Whether the original datagram exceeded logical capacity.
+    pub truncated: bool,
+}
+
+impl OwnedReceiveSlot {
+    /// Wraps initialized storage, retaining any extra bytes as backend padding.
+    pub fn from_storage(storage: Vec<u8>, capacity: usize) -> io::Result<Self> {
+        if storage.len() < capacity {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Ok(Self {
+            storage,
+            capacity,
+            len: 0,
+            truncated: false,
+        })
+    }
+
+    /// Logical payload capacity.
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// Received payload, excluding backend padding.
+    pub fn payload(&self) -> &[u8] {
+        &self.storage[..self.len.min(self.capacity)]
+    }
+
+    /// Physical writable storage for backend implementations.
+    #[doc(hidden)]
+    pub fn storage_mut(&mut self) -> &mut [u8] {
+        &mut self.storage
+    }
+}
+
 /// Native batch reception on a connected UDP socket.
 pub trait AcceleratedUdpReceive: CapabilityProvider<Set = UdpCapabilities> + Send + Sync {
     /// Receives a prefix of slots, preserving individual datagram boundaries.
