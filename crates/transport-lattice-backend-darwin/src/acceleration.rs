@@ -196,6 +196,7 @@ fn extended_receive_preserves_boundaries() -> std::io::Result<()> {
         eprintln!("recvmsg_x unavailable");
         return Ok(());
     }
+    let mut valid = true;
     for address in ["127.0.0.1:0", "[::1]:0"] {
         let receiver = UdpSocket::bind(address)?;
         let sender = UdpSocket::bind(address)?;
@@ -222,7 +223,6 @@ fn extended_receive_preserves_boundaries() -> std::io::Result<()> {
                 return Err(io::ErrorKind::TimedOut.into());
             }
         }
-        let mut valid = true;
         for (slot, (expected, truncated)) in slots.iter().zip([
             (b"abc".as_slice(), false),
             (b"over".as_slice(), true),
@@ -236,11 +236,12 @@ fn extended_receive_preserves_boundaries() -> std::io::Result<()> {
             );
             valid &= payload_ok && slot.truncated == truncated;
         }
-        if !valid {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
     }
-    Ok(())
+    if valid {
+        Ok(())
+    } else {
+        Err(io::ErrorKind::InvalidData.into())
+    }
 }
 
 /// Darwin-specific native UDP acceleration driver.
