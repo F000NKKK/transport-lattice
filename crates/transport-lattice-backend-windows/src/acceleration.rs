@@ -137,6 +137,121 @@ fn coalesced_segment_size(control: &[u8], payload_len: usize) -> io::Result<Opti
     Ok(segment)
 }
 
+#[cfg(test)]
+#[repr(C)]
+struct Guid {
+    data1: u32,
+    data2: u16,
+    data3: u16,
+    data4: [u8; 8],
+}
+
+#[cfg(test)]
+type RecvMsg = unsafe extern "system" fn(
+    usize,
+    *mut WsaMsg,
+    *mut u32,
+    *mut core::ffi::c_void,
+    *mut core::ffi::c_void,
+) -> i32;
+
+#[cfg(test)]
+#[link(name = "ws2_32")]
+unsafe extern "system" {
+    fn WSAIoctl(
+        socket: usize,
+        code: u32,
+        input: *const Guid,
+        input_len: u32,
+        output: *mut Option<RecvMsg>,
+        output_len: u32,
+        returned: *mut u32,
+        overlapped: *mut core::ffi::c_void,
+        completion: *mut core::ffi::c_void,
+    ) -> i32;
+}
+
+#[cfg(test)]
+fn recv_msg_function(socket: &UdpSocket) -> io::Result<RecvMsg> {
+    let guid = Guid {
+        data1: 0xf689d7c8,
+        data2: 0x6f1f,
+        data3: 0x436b,
+        data4: [0x8a, 0x53, 0xe5, 0x4f, 0xe3, 0x51, 0xc3, 0x22],
+    };
+    let mut function = None;
+    let mut returned = 0;
+    // SAFETY: the GUID and function pointer output have the Winsock ABI.
+    let result = unsafe {
+        WSAIoctl(
+            socket.as_raw_socket() as usize,
+            0xc8000006,
+            &guid,
+            size_of::<Guid>() as u32,
+            &raw mut function,
+            size_of::<Option<RecvMsg>>() as u32,
+            &raw mut returned,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    if result != 0 {
+        return Err(socket_error());
+    }
+    if returned as usize != size_of::<Option<RecvMsg>>() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    function.ok_or_else(|| io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(test)]
+fn receive_coalesced(socket: &UdpSocket, payload: &mut [u8]) -> io::Result<(usize, Option<usize>)> {
+    let receive = recv_msg_function(socket)?;
+    let mut control = [0usize; 16];
+    let mut buffer = WsaBuf {
+        len: u32::try_from(payload.len()).map_err(|_| io::ErrorKind::InvalidInput)?,
+        buf: payload.as_mut_ptr(),
+    };
+    let mut message = WsaMsg {
+        name: std::ptr::null_mut(),
+        namelen: 0,
+        buffers: &raw mut buffer,
+        buffer_count: 1,
+        control: WsaBuf {
+            len: size_of_val(&control) as u32,
+            buf: control.as_mut_ptr().cast(),
+        },
+        flags: 0,
+    };
+    let mut received = 0;
+    // SAFETY: all writable buffers remain valid during the synchronous call.
+    let result = unsafe {
+        receive(
+            socket.as_raw_socket() as usize,
+            &raw mut message,
+            &raw mut received,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    if result != 0 {
+        let error = socket_error();
+        return if error.raw_os_error() == Some(10040) {
+            Err(io::ErrorKind::InvalidData.into())
+        } else {
+            Err(error)
+        };
+    }
+    let len = received as usize;
+    let control_len = message.control.len as usize;
+    if message.flags & 0x0300 != 0 || len > payload.len() || control_len > size_of_val(&control) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    // SAFETY: initialized aligned storage, bounded by the original capacity.
+    let metadata = unsafe { std::slice::from_raw_parts(control.as_ptr().cast(), control_len) };
+    Ok((len, coalesced_segment_size(metadata, len)?))
+}
+
 /// Winsock UDP acceleration driver.
 pub struct WindowsUdpAcceleration;
 
@@ -195,6 +310,21 @@ mod tests {
     use super::*;
     use std::time::Duration;
     use transport_lattice_backend_native::acceleration::UdpAcceleration;
+
+    #[test]
+    fn recvmsg_preserves_ordinary_datagram() -> io::Result<()> {
+        let receiver = UdpSocket::bind("127.0.0.1:0")?;
+        let sender = UdpSocket::bind("127.0.0.1:0")?;
+        receiver.connect(sender.local_addr()?)?;
+        sender.connect(receiver.local_addr()?)?;
+        receiver.set_read_timeout(Some(Duration::from_secs(2)))?;
+        sender.send(b"ordinary")?;
+        let mut buffer = [0u8; 128];
+        let (len, segment) = receive_coalesced(&receiver, &mut buffer)?;
+        assert_eq!(&buffer[..len], b"ordinary");
+        assert_eq!(segment, None);
+        Ok(())
+    }
 
     #[test]
     fn coalesced_metadata_validation() {
