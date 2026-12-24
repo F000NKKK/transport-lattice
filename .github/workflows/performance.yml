@@ -181,7 +181,11 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p codegen
-          export CARGO_TARGET_DIR=target/codegen-build
+          export CARGO_TARGET_DIR="$(pwd)/target/codegen-build"
+          cargo metadata --format-version 1 --no-deps > codegen/metadata.json
+          build_dir=$(python -c 'import json; print(json.load(open("codegen/metadata.json"))["target_directory"])')
+          if [[ "$RUNNER_OS" == Windows ]]; then build_dir=$(cygpath -u "$build_dir"); fi
+          echo "Cargo target directory: $build_dir"
           host=$(rustc -vV | sed -n 's/^host: //p')
           llvm="$(rustc --print sysroot)/lib/rustlib/$host/bin"
           objdump="$llvm/llvm-objdump"
@@ -196,15 +200,16 @@ jobs:
           for crate in transport-lattice-tcp transport-lattice-udp transport-lattice-backend-native "$backend"; do
             cargo rustc --release --target "$host" -p "$crate" --lib -- --emit=asm,obj
           done
-          find target/codegen-build/"$host"/release/deps -type f -name 'transport_lattice_*.s' -exec cp {} codegen/ \;
+          find "$build_dir" -type f -name 'transport_lattice_*.s' -exec cp {} codegen/ \;
           while IFS= read -r -d '' object; do
             "$objdump" --disassemble --demangle "$object" > "codegen/$(basename "$object").disasm.txt"
-          done < <(find target/codegen-build/"$host"/release/deps -type f -name 'transport_lattice_*.o' -print0)
+          done < <(find "$build_dir" -type f -name 'transport_lattice_*.o' -print0)
           cargo test --release --target "$host" -p "$backend" --no-run --message-format=json > codegen/test-build.jsonl
           python -c 'import json,sys; [print(x["executable"]) for line in sys.stdin if (x:=json.loads(line)).get("reason")=="compiler-artifact" and x.get("executable")]' < codegen/test-build.jsonl > codegen/executables.txt
           while IFS= read -r executable; do
             "$objdump" --disassemble --demangle "$executable" > "codegen/$(basename "$executable").linked.disasm.txt"
           done < codegen/executables.txt
+          test -n "$(find codegen -name '*.s' -print -quit)"
           test -n "$(find codegen -name '*.linked.disasm.txt' -print -quit)"
           test -n "$(find codegen -name '*.disasm.txt' -print -quit)"
           grep -Ein '\b(stp|stnp|ldp|ldnp|prfm|movnt[a-z]*|vmovnt[a-z]*|sfence)\b' codegen/*.disasm.txt > codegen/cache-instructions.txt || true
