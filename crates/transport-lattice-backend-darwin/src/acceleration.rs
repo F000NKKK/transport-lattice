@@ -136,7 +136,6 @@ use transport_lattice_platform::acceleration::UdpCapabilities;
 fn recv_batch(
     socket: &std::net::UdpSocket,
     slots: &mut [ReceiveSlot<'_>],
-    overflow: &mut Vec<u8>,
 ) -> std::io::Result<usize> {
     use std::{io, os::fd::AsRawFd};
     let count = slots.len().min(32);
@@ -144,29 +143,18 @@ fn recv_batch(
         return Ok(0);
     }
     let receive = batch_symbols().1.ok_or(io::ErrorKind::Unsupported)?;
-    // Each datagram has enough aggregate iovec capacity to avoid truncation
-    // inside the kernel. Only the excess beyond the caller's buffer is staged.
-    const MAX_DATAGRAM: usize = 65536;
-    let overflow_len: usize = slots[..count]
-        .iter()
-        .map(|slot| MAX_DATAGRAM.saturating_sub(slot.buffer.len()))
-        .sum();
-    // Keep length zero: the kernel writes into spare capacity, not initialized bytes.
-    overflow.clear();
-    overflow.reserve(overflow_len);
+    // One extra writable byte distinguishes exact fits from silent truncation.
+    let mut overflow = [std::mem::MaybeUninit::<u8>::uninit(); 32];
     // SAFETY: all descriptor fields admit zero.
     let mut vectors: [[IoVec; 2]; 32] = unsafe { std::mem::zeroed() };
     let mut messages: [Message; 32] = unsafe { std::mem::zeroed() };
-    let mut offset = 0;
     for (index, slot) in slots[..count].iter_mut().enumerate() {
-        let direct = slot.buffer.len().min(MAX_DATAGRAM);
-        let excess = MAX_DATAGRAM - direct;
+        let direct = slot.buffer.len().min(65536);
+        let excess = usize::from(direct < 65536);
         vectors[index][0].base = slot.buffer.as_mut_ptr().cast();
         vectors[index][0].len = direct;
-        // SAFETY: each excess range is disjoint and inside the allocation.
-        vectors[index][1].base = unsafe { overflow.as_mut_ptr().add(offset) }.cast();
+        vectors[index][1].base = overflow[index].as_mut_ptr().cast();
         vectors[index][1].len = excess;
-        offset += excess;
         messages[index].iov = if direct == 0 {
             (&raw mut vectors[index][1]).cast()
         } else {
@@ -193,7 +181,8 @@ fn recv_batch(
     let completed = &messages[..received as usize];
     if completed
         .iter()
-        .any(|message| message.data_len > MAX_DATAGRAM || message.flags & 0x10 != 0)
+        .zip(slots.iter())
+        .any(|(message, slot)| message.data_len > slot.buffer.len().min(65536).saturating_add(1))
     {
         return Err(io::ErrorKind::InvalidData.into());
     }
@@ -206,7 +195,7 @@ fn recv_batch(
             message.flags
         );
         slot.len = message.data_len.min(slot.buffer.len());
-        slot.truncated = message.data_len > slot.buffer.len();
+        slot.truncated = message.data_len > slot.buffer.len() || message.flags & 0x10 != 0;
     }
     Ok(received as usize)
 }
@@ -241,9 +230,9 @@ fn extended_receive_preserves_boundaries() -> std::io::Result<()> {
         slots[4].buffer = &mut [];
         let deadline = Instant::now() + Duration::from_secs(2);
         let mut offset = 0;
-        let mut overflow = Vec::new();
+
         while offset < slots.len() {
-            match recv_batch(&receiver, &mut slots[offset..], &mut overflow) {
+            match recv_batch(&receiver, &mut slots[offset..]) {
                 Ok(count) => offset += count,
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
                 Err(error) => return Err(error),
@@ -298,12 +287,12 @@ fn extended_receive_preserves_unfilled_slots() -> std::io::Result<()> {
             len: usize::MAX,
             truncated: true,
         });
-        let mut overflow = Vec::new();
-        assert_eq!(recv_batch(&receiver, &mut [], &mut overflow)?, 0);
+
+        assert_eq!(recv_batch(&receiver, &mut [])?, 0);
         sender.send(b"abc")?;
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
-            match recv_batch(&receiver, &mut slots, &mut overflow) {
+            match recv_batch(&receiver, &mut slots) {
                 Ok(1) => break,
                 Ok(0) => {}
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
@@ -350,10 +339,10 @@ fn extended_receive_empty_datagram_followed_by_would_block() -> std::io::Result<
                 len: usize::MAX,
                 truncated: true,
             });
-            let mut overflow = Vec::new();
+
             let deadline = Instant::now() + Duration::from_secs(2);
             loop {
-                match recv_batch(&receiver, &mut slots[..offered], &mut overflow) {
+                match recv_batch(&receiver, &mut slots[..offered]) {
                     Ok(1) => {
                         assert_eq!(slots[0].len, 0);
                         assert!(!slots[0].truncated);
