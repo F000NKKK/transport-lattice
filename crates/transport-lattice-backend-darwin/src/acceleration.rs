@@ -136,6 +136,7 @@ use transport_lattice_platform::acceleration::UdpCapabilities;
 fn recv_batch(
     socket: &std::net::UdpSocket,
     slots: &mut [ReceiveSlot<'_>],
+    overflow: &mut Vec<u8>,
 ) -> std::io::Result<usize> {
     use std::{io, os::fd::AsRawFd};
     let count = slots.len().min(32);
@@ -150,7 +151,9 @@ fn recv_batch(
         .iter()
         .map(|slot| MAX_DATAGRAM.saturating_sub(slot.buffer.len()))
         .sum();
-    let mut overflow = Vec::<u8>::with_capacity(overflow_len);
+    // Keep length zero: the kernel writes into spare capacity, not initialized bytes.
+    overflow.clear();
+    overflow.reserve(overflow_len);
     // SAFETY: all descriptor fields admit zero.
     let mut vectors: [[IoVec; 2]; 32] = unsafe { std::mem::zeroed() };
     let mut messages: [Message; 32] = unsafe { std::mem::zeroed() };
@@ -234,8 +237,9 @@ fn extended_receive_preserves_boundaries() -> std::io::Result<()> {
         slots[4].buffer = &mut [];
         let deadline = Instant::now() + Duration::from_secs(2);
         let mut offset = 0;
+        let mut overflow = Vec::new();
         while offset < slots.len() {
-            match recv_batch(&receiver, &mut slots[offset..]) {
+            match recv_batch(&receiver, &mut slots[offset..], &mut overflow) {
                 Ok(count) => offset += count,
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
                 Err(error) => return Err(error),
