@@ -126,3 +126,29 @@ jobs:
           path: |
             udp-darwin.csv
             udp-darwin.log
+  tcp-receive:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100"
+      - name: Measure TCP receive initialization cost
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --release -p transport-lattice-backend-native tcp_append_benchmark -- --ignored --nocapture | tee tcp-receive.log
+          grep -E '^(payload_bytes,mode,|[0-9]+,(native|zeroed),)' tcp-receive.log > tcp-receive.csv
+          test "$(wc -l < tcp-receive.csv)" -eq 9
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tcp-receive-${{ matrix.os }}
+          path: |
+            tcp-receive.csv
+            tcp-receive.log
