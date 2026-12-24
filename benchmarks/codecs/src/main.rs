@@ -185,7 +185,16 @@ fn compare_batches() {
                     }
                     valid == count
                 };
-                assert!(lattice() && smol());
+                let seed = pseudo_seed(if protocol == "udp" { 17 } else { 6 }, size);
+                let kernel = || {
+                    let mut valid = 0usize;
+                    for packet in black_box(&packets) {
+                        valid += usize::from(checksum(packet, seed) == 0);
+                    }
+                    valid == count
+                };
+                assert!(lattice() && smol() && kernel());
+                println!("{protocol}-batch-{count},{size},0,checksum-only,{:.3}", measure_batch(kernel, count));
                 println!("{protocol}-batch-{count},{size},0,lattice,{:.3}", measure_batch(lattice, count));
                 println!("{protocol}-batch-{count},{size},0,smoltcp,{:.3}", measure_batch(smol, count));
             }
