@@ -165,6 +165,30 @@ pub(super) fn enable_coalescing(socket: &StdUdpSocket) -> io::Result<()> {
 pub struct LinuxUdpAcceleration;
 
 impl transport_lattice_backend_native::acceleration::UdpAcceleration for LinuxUdpAcceleration {
+    fn prepare_socket(socket: &StdUdpSocket) -> io::Result<()> {
+        use std::{mem, os::fd::AsRawFd};
+        for option in [103, 104] {
+            if !udp_option_supported(socket, option) {
+                continue;
+            }
+            let disabled: libc::c_int = 0;
+            // SAFETY: the live socket and initialized integer are valid.
+            let result = unsafe {
+                libc::setsockopt(
+                    socket.as_raw_fd(),
+                    libc::IPPROTO_UDP,
+                    option,
+                    (&disabled as *const libc::c_int).cast(),
+                    mem::size_of_val(&disabled) as libc::socklen_t,
+                )
+            };
+            if result != 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(())
+    }
+
     fn capabilities(
         socket: &StdUdpSocket,
     ) -> transport_lattice_platform::acceleration::UdpCapabilities {

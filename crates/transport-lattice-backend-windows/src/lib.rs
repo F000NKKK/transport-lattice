@@ -3,8 +3,7 @@
 #![warn(missing_docs)]
 
 pub use transport_lattice_backend_native::{
-    Reactor,
-    TcpConnection as WindowsTcpConnection, TcpListener as WindowsTcpListener, TcpReadHalf,
+    Reactor, TcpConnection as WindowsTcpConnection, TcpListener as WindowsTcpListener, TcpReadHalf,
     TcpWriteHalf, UdpSocket as WindowsUdpSocket,
 };
 

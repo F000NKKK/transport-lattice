@@ -70,6 +70,7 @@ impl<D: UdpAcceleration> UdpConnect for NativeProvider<D> {
         let socket = StdUdpSocket::bind(local)?;
         socket.set_nonblocking(true)?;
         socket.connect(remote)?;
+        D::prepare_socket(&socket)?;
         let capabilities = D::capabilities(&socket);
         Ok(ConnectedUdpSocket(
             self.reactor.register(socket)?,
@@ -194,6 +195,7 @@ impl<D: UdpAcceleration> NativeProvider<D> {
     pub fn adopt_connected_udp(&self, socket: StdUdpSocket) -> io::Result<ConnectedUdpSocket<D>> {
         socket.peer_addr()?;
         socket.set_nonblocking(true)?;
+        D::prepare_socket(&socket)?;
         let capabilities = D::capabilities(&socket);
         Ok(ConnectedUdpSocket(
             self.reactor.register(socket)?,

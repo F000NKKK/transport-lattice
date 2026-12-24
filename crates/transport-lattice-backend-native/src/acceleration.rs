@@ -13,6 +13,14 @@ pub trait UdpAcceleration: Send + Sync + 'static {
         UdpCapabilities::empty()
     }
 
+    /// Prepares an adopted socket for ordinary datagram semantics.
+    ///
+    /// Backends must reject or disable incompatible socket-wide offload
+    /// settings before the socket is registered.
+    fn prepare_socket(_socket: &UdpSocket) -> io::Result<()> {
+        Ok(())
+    }
+
     /// Sends a segmented payload and returns the accepted byte count.
     fn send_segmented(
         _socket: &UdpSocket,
