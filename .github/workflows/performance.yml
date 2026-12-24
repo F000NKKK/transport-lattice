@@ -100,3 +100,29 @@ jobs:
           path: |
             udp-windows.csv
             udp-windows.log
+  udp-darwin:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100"
+      - name: Record OS and CPU
+        run: |
+          sw_vers
+          uname -a
+          sysctl -n hw.model hw.ncpu
+      - name: Compare ordinary and native batch UDP send
+        run: |
+          set -o pipefail
+          cargo test --release -p transport-lattice-backend-darwin udp_batch_benchmark -- --ignored --nocapture | tee udp-darwin.log
+          grep -E '^(family,payload_bytes,|127\.0\.0\.1:0,|\[::1\]:0,)' udp-darwin.log > udp-darwin.csv
+          test "$(wc -l < udp-darwin.csv)" -eq 25
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: udp-darwin
+          path: |
+            udp-darwin.csv
+            udp-darwin.log

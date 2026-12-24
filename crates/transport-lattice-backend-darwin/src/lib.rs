@@ -6,8 +6,8 @@ mod acceleration;
 pub use acceleration::DarwinUdpAcceleration;
 
 pub use transport_lattice_backend_native::{
-    Reactor, TcpConnection as DarwinTcpConnection,
-    TcpListener as DarwinTcpListener, TcpReadHalf, TcpWriteHalf, UdpSocket as DarwinUdpSocket,
+    Reactor, TcpConnection as DarwinTcpConnection, TcpListener as DarwinTcpListener, TcpReadHalf,
+    TcpWriteHalf, UdpSocket as DarwinUdpSocket,
 };
 
 /// Native provider for this platform.

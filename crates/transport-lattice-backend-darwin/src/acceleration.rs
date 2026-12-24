@@ -118,9 +118,9 @@ fn extended_send_preserves_datagrams() -> std::io::Result<()> {
     Ok(())
 }
 
-use transport_lattice_platform::acceleration::UdpCapabilities;
 #[cfg(test)]
 use transport_lattice_platform::acceleration::ReceiveSlot;
+use transport_lattice_platform::acceleration::UdpCapabilities;
 
 #[cfg(test)]
 fn recv_batch(
@@ -256,4 +256,64 @@ fn darwin_driver_advertises_only_validated_send() {
             UdpCapabilities::empty()
         }
     );
+}
+
+#[test]
+#[ignore = "performance measurement"]
+fn udp_batch_benchmark() -> std::io::Result<()> {
+    use std::{
+        io,
+        net::UdpSocket,
+        time::{Duration, Instant},
+    };
+
+    if batch_symbols().0.is_none() {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    println!("family,payload_bytes,batch,mode,ns_per_datagram");
+    for address in ["127.0.0.1:0", "[::1]:0"] {
+        let receiver = UdpSocket::bind(address)?;
+        receiver.set_read_timeout(Some(Duration::from_secs(2)))?;
+        let sender = UdpSocket::bind(address)?;
+        sender.connect(receiver.local_addr()?)?;
+        for size in [64, 512, 1200] {
+            for batch in [8, 32] {
+                let payloads: Vec<Vec<u8>> = (0..batch)
+                    .map(|index| vec![index as u8; size])
+                    .collect();
+                let packets: Vec<&[u8]> = payloads.iter().map(Vec::as_slice).collect();
+                let mut buffer = vec![0; size + 1];
+                for mode in ["ordinary", "batch"] {
+                    let mut samples = [0.0; 5];
+                    for sample in &mut samples {
+                        let start = Instant::now();
+                        for _ in 0..500 {
+                            if mode == "batch" {
+                                let mut offset = 0;
+                                while offset < batch {
+                                    let sent = send_batch(&sender, &packets[offset..])?;
+                                    if sent == 0 {
+                                        return Err(io::ErrorKind::WriteZero.into());
+                                    }
+                                    offset += sent;
+                                }
+                            } else {
+                                for packet in &packets {
+                                    assert_eq!(sender.send(packet)?, size);
+                                }
+                            }
+                            for packet in &packets {
+                                let len = receiver.recv(&mut buffer)?;
+                                assert_eq!(&buffer[..len], *packet);
+                            }
+                        }
+                        *sample = start.elapsed().as_secs_f64() * 1e9 / (500 * batch) as f64;
+                    }
+                    samples.sort_by(f64::total_cmp);
+                    println!("{address},{size},{batch},{mode},{:.3}", samples[2]);
+                }
+            }
+        }
+    }
+    Ok(())
 }
