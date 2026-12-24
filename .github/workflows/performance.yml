@@ -181,6 +181,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p codegen
+          export CARGO_TARGET_DIR=target/codegen-build
           host=$(rustc -vV | sed -n 's/^host: //p')
           llvm="$(rustc --print sysroot)/lib/rustlib/$host/bin"
           objdump="$llvm/llvm-objdump"
@@ -193,13 +194,13 @@ jobs:
             *) exit 1 ;;
           esac
           for crate in transport-lattice-tcp transport-lattice-udp transport-lattice-backend-native "$backend"; do
-            cargo rustc --release -p "$crate" --lib -- --emit=asm,obj
+            cargo rustc --release --target "$host" -p "$crate" --lib -- --emit=asm,obj
           done
-          find target/release/deps -type f -name 'transport_lattice_*.s' -exec cp {} codegen/ \;
+          find target/codegen-build/"$host"/release/deps -type f -name 'transport_lattice_*.s' -exec cp {} codegen/ \;
           while IFS= read -r -d '' object; do
             "$objdump" --disassemble --demangle "$object" > "codegen/$(basename "$object").disasm.txt"
-          done < <(find target/release/deps -type f -name 'transport_lattice_*.o' -print0)
-          cargo test --release -p "$backend" --no-run --message-format=json > codegen/test-build.jsonl
+          done < <(find target/codegen-build/"$host"/release/deps -type f -name 'transport_lattice_*.o' -print0)
+          cargo test --release --target "$host" -p "$backend" --no-run --message-format=json > codegen/test-build.jsonl
           python -c 'import json,sys; [print(x["executable"]) for line in sys.stdin if (x:=json.loads(line)).get("reason")=="compiler-artifact" and x.get("executable")]' < codegen/test-build.jsonl > codegen/executables.txt
           while IFS= read -r executable; do
             "$objdump" --disassemble --demangle "$executable" > "codegen/$(basename "$executable").linked.disasm.txt"
