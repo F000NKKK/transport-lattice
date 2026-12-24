@@ -167,7 +167,7 @@ mod tests {
             receiver.set_read_timeout(Some(Duration::from_secs(2)))?;
             let sender = UdpSocket::bind(address)?;
             sender.connect(receiver.local_addr()?)?;
-            let payload = [42u8; 257];
+            let payload: Vec<u8> = (0..257).map(|i| (i % 251) as u8).collect();
             match WindowsUdpAcceleration::send_segmented(&sender, &payload, 128) {
                 Ok(sent) => assert_eq!(sent, payload.len()),
                 Err(error) if matches!(error.raw_os_error(), Some(10042 | 10045)) => {
@@ -177,13 +177,16 @@ mod tests {
                 Err(error) => return Err(error),
             }
             let mut buffer = [0u8; 512];
+            let mut offset = 0;
             for expected in [128, 128, 1] {
                 let received = receiver.recv(&mut buffer)?;
                 assert_eq!(received, expected);
-                assert_eq!(&buffer[..received], &payload[..expected]);
+                assert_eq!(&buffer[..received], &payload[offset..offset + expected]);
+                offset += expected;
             }
             sender.send(&payload)?;
             assert_eq!(receiver.recv(&mut buffer)?, payload.len());
+            assert_eq!(&buffer[..payload.len()], &payload[..]);
         }
         Ok(())
     }
