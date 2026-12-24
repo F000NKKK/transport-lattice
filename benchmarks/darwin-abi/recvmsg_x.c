@@ -8,6 +8,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <errno.h>
+#include <poll.h>
 
 /* XNU extended message layout; use the SDK declaration when exposed. */
 struct probe_message {
@@ -20,7 +21,16 @@ static void require(int ok, const char *what) {
     if (!ok) { perror(what); exit(1); }
 }
 
+static void wait_readable(int fd) {
+    struct pollfd p = { .fd = fd, .events = POLLIN };
+    int n;
+    do { n = poll(&p, 1, 2000); } while (n < 0 && errno == EINTR);
+    if (n == 0) errno = ETIMEDOUT;
+    require(n > 0 && (p.revents & POLLIN), "poll readable");
+}
+
 int main(void) {
+    setvbuf(stdout, NULL, _IONBF, 0);
     receive_fn receive = (receive_fn)dlsym(RTLD_DEFAULT, "recvmsg_x");
     require(receive != NULL, "dlsym");
     printf("C layout: size=%zu align=%zu data_len=%zu flags=%zu iov=%zu MSG_TRUNC=%#x MSG_DONTWAIT=%#x\n",
@@ -44,7 +54,11 @@ int main(void) {
             char buffer[4] = {0};
             struct iovec vec = { .iov_base = buffer, .iov_len = sizeof(buffer) };
             struct probe_message msg = { .header = { .msg_iov = &vec, .msg_iovlen = 1 } };
-            ssize_t n = mode ? receive(rx, &msg, 1, MSG_DONTWAIT) : recvmsg(rx, &msg.header, MSG_DONTWAIT);
+            ssize_t n;
+            do {
+                wait_readable(rx);
+                n = mode ? receive(rx, &msg, 1, MSG_DONTWAIT) : recvmsg(rx, &msg.header, MSG_DONTWAIT);
+            } while (n < 0 && (errno == EAGAIN || errno == EINTR));
             require(n >= 0, "receive");
             require(!mode || n == 1, "batch count");
             printf("C mode=%s input=%zu copied=%zu flags=%#x trunc=%d\n",
@@ -66,7 +80,9 @@ int main(void) {
     }
     size_t offset = 0;
     while (offset < 4) {
+        wait_readable(rx);
         ssize_t n = receive(rx, messages + offset, (unsigned int)(4 - offset), MSG_DONTWAIT);
+        if (n < 0 && (errno == EAGAIN || errno == EINTR)) continue;
         require(n > 0 && (size_t)n <= 4 - offset, "receive array");
         offset += (size_t)n;
     }
