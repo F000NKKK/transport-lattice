@@ -356,9 +356,10 @@ fn tcp_append_benchmark() {
     reactor
         .block_on_until(Instant::now() + Duration::from_secs(60), async {
             for size in [64, 512, 8192, 65536] {
-                for mode in ["native", "zeroed"] {
-                    let mut samples = [0.0; 5];
-                    for sample in &mut samples {
+                let mut samples = [[0.0; 5]; 2];
+                for round in 0..5 {
+                    for index in [round % 2, 1 - round % 2] {
+                        let mode = ["native", "zeroed"][index];
                         let listener = TcpBind::bind(&provider, "127.0.0.1:0".parse().unwrap())
                             .await
                             .unwrap();
@@ -388,12 +389,14 @@ fn tcp_append_benchmark() {
                             total += count;
                             buffer.clear();
                         }
-                        *sample = start.elapsed().as_secs_f64() * 1e9 / total as f64;
+                        samples[index][round] = start.elapsed().as_secs_f64() * 1e9 / total as f64;
                         sender.join().unwrap();
                         assert_eq!(total, size * 1000);
                     }
-                    samples.sort_by(f64::total_cmp);
-                    println!("{size},{mode},{:.6}", samples[2]);
+                }
+                for (mode, sample) in ["native", "zeroed"].into_iter().zip(&mut samples) {
+                    sample.sort_by(f64::total_cmp);
+                    println!("{size},{mode},{:.6}", sample[2]);
                 }
             }
         })
