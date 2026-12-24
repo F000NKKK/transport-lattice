@@ -195,3 +195,41 @@ fn udp_batch_receive_preserves_boundaries_and_truncation() {
         })
         .unwrap();
 }
+
+#[test]
+fn adopted_udp_socket_restores_ordinary_datagram_semantics() {
+    use std::{mem, os::fd::AsRawFd};
+
+    let reactor = Reactor::new().unwrap();
+    let provider = LinuxProvider::new(reactor.clone());
+    reactor
+        .block_on_until(Instant::now() + Duration::from_secs(5), async {
+            for local in ["127.0.0.1:0", "[::1]:0"] {
+                let local = local.parse().unwrap();
+                let raw = std::net::UdpSocket::bind(local).unwrap();
+                let receiver = UdpBind::bind(&provider, local).await.unwrap();
+                raw.connect(receiver.local_addr().unwrap()).unwrap();
+                let segment_size: libc::c_int = 64;
+                // SAFETY: the option points to a live initialized integer.
+                let result = unsafe {
+                    libc::setsockopt(
+                        raw.as_raw_fd(),
+                        libc::IPPROTO_UDP,
+                        103,
+                        (&segment_size as *const libc::c_int).cast(),
+                        mem::size_of_val(&segment_size) as libc::socklen_t,
+                    )
+                };
+                assert_eq!(result, 0, "{}", std::io::Error::last_os_error());
+                let sender = provider.adopt_connected_udp(raw).unwrap();
+                let payload = [42u8; 128];
+                sender.send(&payload).await.unwrap();
+                let mut buffer = [0; 128];
+                let received = receiver.recv_from(&mut buffer).await.unwrap();
+                assert_eq!(received.len, payload.len());
+                assert!(!received.truncated);
+                assert_eq!(buffer, payload);
+            }
+        })
+        .unwrap();
+}
