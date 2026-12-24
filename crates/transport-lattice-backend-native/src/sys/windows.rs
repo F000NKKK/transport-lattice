@@ -83,6 +83,8 @@ unsafe extern "system" {
     ) -> usize;
     #[link_name = "connect"]
     fn native_connect(socket: usize, address: *const c_void, len: i32) -> i32;
+    #[link_name = "recv"]
+    fn native_recv(socket: usize, buffer: *mut u8, len: i32, flags: i32) -> i32;
     #[link_name = "recvfrom"]
     fn native_recvfrom(
         socket: usize,
@@ -186,4 +188,34 @@ pub(crate) fn recv_datagram(socket: &UdpSocket, buffer: &mut [u8]) -> io::Result
         len,
         truncated,
     })
+}
+
+pub(crate) fn recv_stream(
+    socket: &TcpStream,
+    buffer: &mut [std::mem::MaybeUninit<u8>],
+) -> io::Result<usize> {
+    let capacity = buffer.len().min(i32::MAX as usize);
+    loop {
+        // SAFETY: the live nonblocking socket writes at most capacity bytes
+        // into exclusive storage; no initialized Rust slice is constructed.
+        let result = unsafe {
+            native_recv(
+                socket.as_raw_socket() as usize,
+                buffer.as_mut_ptr().cast(),
+                capacity as i32,
+                0,
+            )
+        };
+        if result >= 0 {
+            let count = result as usize;
+            if count > capacity {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            return Ok(count);
+        }
+        let error = socket_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
 }

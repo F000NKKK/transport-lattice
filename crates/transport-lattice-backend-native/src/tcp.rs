@@ -1,5 +1,5 @@
 use std::{
-    io::{self, IoSlice, Read, Write},
+    io::{self, IoSlice, Write},
     net::{SocketAddr, TcpListener as StdTcpListener, TcpStream},
     sync::Arc,
 };
@@ -47,13 +47,13 @@ impl AsyncRead for TcpReadHalf {
         if spare == 0 {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        // Restore the original length on WouldBlock before suspension.
         self.0
-            .read_with(|mut socket| {
-                buffer.resize(start + spare, 0);
-                let result = socket.read(&mut buffer[start..]);
-                buffer.truncate(start + result.as_ref().copied().unwrap_or(0));
-                result
+            .read_with(|socket| {
+                let count =
+                    crate::sys::recv_stream(socket, &mut buffer.spare_capacity_mut()[..spare])?;
+                // SAFETY: recv_stream initializes exactly the returned prefix.
+                unsafe { buffer.set_len(start + count) };
+                Ok(count)
             })
             .await
     }

@@ -192,3 +192,28 @@ fn decode_address(
         _ => Err(io::ErrorKind::InvalidData.into()),
     }
 }
+
+pub(crate) fn recv_stream(
+    socket: &TcpStream,
+    buffer: &mut [std::mem::MaybeUninit<u8>],
+) -> io::Result<usize> {
+    let capacity = buffer.len().min(i32::MAX as usize);
+    loop {
+        // SAFETY: the live nonblocking socket writes at most capacity bytes
+        // into exclusive storage; no initialized Rust slice is constructed.
+        let result = unsafe {
+            libc::recv(socket.as_raw_fd(), buffer.as_mut_ptr().cast(), capacity, 0)
+        };
+        if result >= 0 {
+            let count = result as usize;
+            if count > capacity {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            return Ok(count);
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
