@@ -173,3 +173,109 @@ fn send_segmented_linux(
         }
     }
 }
+
+#[cfg(target_os = "linux")]
+/// Dedicated connected UDP receiver with Linux receive coalescing enabled.
+/// Ordinary receive methods are deliberately not exposed.
+pub struct GroUdpSocket(ConnectedUdpSocket);
+
+#[cfg(target_os = "linux")]
+/// Metadata for a coalesced receive into caller-owned storage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GroDatagrams {
+    /// Initialized payload bytes.
+    pub len: usize,
+    /// Original datagram payload size, or None for an ordinary datagram.
+    pub segment_size: Option<usize>,
+}
+
+#[cfg(target_os = "linux")]
+impl ConnectedUdpSocket {
+    /// Consumes the ordinary socket and enables Linux UDP GRO.
+    pub fn into_gro(self) -> io::Result<GroUdpSocket> {
+        use std::{mem, os::fd::AsRawFd};
+        let enabled: libc::c_int = 1;
+        // SAFETY: the option points to an initialized integer of the given size.
+        let result = unsafe {
+            libc::setsockopt(
+                self.0.get_ref().as_raw_fd(),
+                libc::IPPROTO_UDP,
+                104, // Linux UAPI UDP_GRO.
+                (&enabled as *const libc::c_int).cast(),
+                mem::size_of_val(&enabled) as libc::socklen_t,
+            )
+        };
+        if result < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(GroUdpSocket(self))
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl GroUdpSocket {
+    /// Receives a coalesced payload without allocating or copying in userspace.
+    /// Truncated payload or ancillary metadata is rejected.
+    pub async fn recv_coalesced(&self, buffer: &mut [u8]) -> io::Result<GroDatagrams> {
+        if buffer.is_empty() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.0
+            .0
+            .read_with(|socket| recv_gro_linux(socket, buffer))
+            .await
+    }
+
+    /// Sends one ordinary datagram to the connected peer.
+    pub async fn send(&self, data: &[u8]) -> io::Result<()> {
+        self.0.send(data).await
+    }
+
+    /// Returns the local endpoint.
+    pub fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.0.local_addr()
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn recv_gro_linux(socket: &StdUdpSocket, buffer: &mut [u8]) -> io::Result<GroDatagrams> {
+    use std::{mem, os::fd::AsRawFd, ptr};
+    let mut control = [0usize; 16];
+    let mut iov = libc::iovec {
+        iov_base: buffer.as_mut_ptr().cast(),
+        iov_len: buffer.len(),
+    };
+    // SAFETY: all message pointers reference live writable storage; ancillary
+    // headers are traversed with libc helpers and their payload length checked.
+    unsafe {
+        let mut msg: libc::msghdr = mem::zeroed();
+        msg.msg_iov = &mut iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = control.as_mut_ptr().cast();
+        msg.msg_controllen = mem::size_of_val(&control) as _;
+        let result = libc::recvmsg(socket.as_raw_fd(), &mut msg, libc::MSG_DONTWAIT);
+        if result < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if msg.msg_flags & (libc::MSG_TRUNC | libc::MSG_CTRUNC) != 0 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let len = result as usize;
+        let mut segment_size = None;
+        let mut header = libc::CMSG_FIRSTHDR(&msg);
+        while !header.is_null() {
+            if (*header).cmsg_level == libc::IPPROTO_UDP && (*header).cmsg_type == 104 {
+                if (*header).cmsg_len < libc::CMSG_LEN(mem::size_of::<libc::c_int>() as u32) as _ {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                let size = ptr::read_unaligned(libc::CMSG_DATA(header).cast::<libc::c_int>());
+                if size <= 0 || size as usize > len {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                segment_size = Some(size as usize);
+            }
+            header = libc::CMSG_NXTHDR(&msg, header);
+        }
+        Ok(GroDatagrams { len, segment_size })
+    }
+}

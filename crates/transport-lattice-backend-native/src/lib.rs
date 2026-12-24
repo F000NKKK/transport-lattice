@@ -12,6 +12,8 @@ mod udp;
 pub use async_lattice::native::Reactor;
 pub use tcp::{TcpConnection, TcpListener, TcpReadHalf, TcpWriteHalf};
 pub use udp::{ConnectedUdpSocket, UdpSocket};
+#[cfg(target_os = "linux")]
+pub use udp::{GroDatagrams, GroUdpSocket};
 
 /// Native provider for TCP connections, listeners and UDP sockets.
 #[derive(Clone)]
