@@ -201,10 +201,10 @@ fn extended_receive_preserves_boundaries() -> std::io::Result<()> {
         let sender = UdpSocket::bind(address)?;
         sender.connect(receiver.local_addr()?)?;
         receiver.set_nonblocking(true)?;
-        for packet in [b"abc".as_slice(), b"oversized", b"tail"] {
+        for packet in [b"abc".as_slice(), b"oversized", b"tail", b""] {
             sender.send(packet)?;
         }
-        let mut buffers = [[0u8; 4]; 3];
+        let mut buffers = [[0u8; 4]; 4];
         let mut slots = buffers.each_mut().map(|buffer| ReceiveSlot {
             buffer,
             len: usize::MAX,
@@ -222,13 +222,22 @@ fn extended_receive_preserves_boundaries() -> std::io::Result<()> {
                 return Err(io::ErrorKind::TimedOut.into());
             }
         }
+        let mut valid = true;
         for (slot, (expected, truncated)) in slots.iter().zip([
             (b"abc".as_slice(), false),
             (b"over".as_slice(), true),
             (b"tail".as_slice(), false),
+            (b"".as_slice(), false),
         ]) {
-            assert_eq!(&slot.buffer[..slot.len], expected);
-            assert_eq!(slot.truncated, truncated);
+            let payload_ok = &slot.buffer[..slot.len] == expected;
+            eprintln!(
+                "Rust family={address} len={} trunc={} expected_trunc={truncated} payload_ok={payload_ok}",
+                slot.len, slot.truncated
+            );
+            valid &= payload_ok && slot.truncated == truncated;
+        }
+        if !valid {
+            return Err(io::ErrorKind::InvalidData.into());
         }
     }
     Ok(())
