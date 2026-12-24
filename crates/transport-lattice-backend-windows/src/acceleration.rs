@@ -60,10 +60,98 @@ fn reset_option(socket: &UdpSocket, option: i32) -> io::Result<()> {
     Ok(())
 }
 
+#[repr(C)]
+struct WsaBuf {
+    len: u32,
+    buf: *mut u8,
+}
+
+#[repr(C)]
+struct WsaMsg {
+    name: *mut u8,
+    namelen: i32,
+    buffers: *mut WsaBuf,
+    buffer_count: u32,
+    control: WsaBuf,
+    flags: u32,
+}
+
+#[repr(C)]
+struct ControlHeader {
+    len: usize,
+    level: i32,
+    kind: i32,
+}
+
+#[repr(C)]
+struct SegmentControl {
+    header: ControlHeader,
+    size: u32,
+}
+
+#[link(name = "ws2_32")]
+unsafe extern "system" {
+    fn WSASendMsg(
+        socket: usize,
+        message: *mut WsaMsg,
+        flags: u32,
+        sent: *mut u32,
+        overlapped: *mut core::ffi::c_void,
+        completion: *mut core::ffi::c_void,
+    ) -> i32;
+}
+
 /// Winsock UDP acceleration driver.
 pub struct WindowsUdpAcceleration;
 
 impl transport_lattice_backend_native::acceleration::UdpAcceleration for WindowsUdpAcceleration {
+    fn send_segmented(
+        socket: &UdpSocket,
+        payload: &[u8],
+        segment_size: u16,
+    ) -> io::Result<usize> {
+        let mut buffer = WsaBuf {
+            len: u32::try_from(payload.len()).map_err(|_| io::ErrorKind::InvalidInput)?,
+            buf: payload.as_ptr().cast_mut(),
+        };
+        let mut control = SegmentControl {
+            header: ControlHeader {
+                len: size_of::<ControlHeader>() + size_of::<u32>(),
+                level: IPPROTO_UDP,
+                kind: UDP_SEND_MSG_SIZE,
+            },
+            size: u32::from(segment_size),
+        };
+        let mut message = WsaMsg {
+            name: std::ptr::null_mut(),
+            namelen: 0,
+            buffers: &raw mut buffer,
+            buffer_count: 1,
+            control: WsaBuf {
+                len: size_of::<SegmentControl>() as u32,
+                buf: (&raw mut control).cast(),
+            },
+            flags: 0,
+        };
+        let mut sent = 0;
+        // SAFETY: all message buffers remain live for this synchronous call.
+        // No overlapped operation is requested.
+        let result = unsafe {
+            WSASendMsg(
+                socket.as_raw_socket() as usize,
+                &raw mut message,
+                0,
+                &raw mut sent,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if result != 0 {
+            return Err(socket_error());
+        }
+        Ok(sent as usize)
+    }
+
     fn prepare_socket(socket: &UdpSocket) -> io::Result<()> {
         reset_option(socket, UDP_SEND_MSG_SIZE)?;
         reset_option(socket, UDP_RECV_MAX_COALESCED_SIZE)
