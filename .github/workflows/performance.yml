@@ -62,3 +62,11 @@ jobs:
         with:
           name: udp-gso-${{ matrix.os }}
           path: udp-gso.csv
+      - name: Compare native UDP batch send and receive
+        run: |
+          set -o pipefail
+          cargo run --release -p transport-lattice-backend-linux --example udp_batch_bench | tee udp-batch.csv
+      - uses: actions/upload-artifact@v4
+        with:
+          name: udp-batch-${{ matrix.os }}
+          path: udp-batch.csv
