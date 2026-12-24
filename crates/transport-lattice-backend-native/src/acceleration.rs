@@ -1,0 +1,47 @@
+//! Backend injection boundary for native UDP acceleration.
+
+use std::{io, net::UdpSocket};
+use transport_lattice_platform::acceleration::{CapabilitySet, CoalescedDatagrams, UdpCapabilities};
+
+/// Nonblocking native operations supplied by an OS backend.
+///
+/// Implementations must preserve datagram boundaries and return WouldBlock
+/// when readiness must be awaited. No operation may silently emulate support.
+pub trait UdpAcceleration: Send + Sync + 'static {
+    /// Observes native support on the supplied socket.
+    fn capabilities(_socket: &UdpSocket) -> UdpCapabilities {
+        UdpCapabilities::empty()
+    }
+
+    /// Sends a segmented payload and returns the accepted byte count.
+    fn send_segmented(
+        _socket: &UdpSocket,
+        _payload: &[u8],
+        _segment_size: u16,
+    ) -> io::Result<usize> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    /// Sends a prefix of independent datagrams.
+    fn send_batch(_socket: &UdpSocket, _packets: &[&[u8]]) -> io::Result<usize> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    /// Enables coalesced receive on an exclusively owned socket.
+    fn enable_coalescing(_socket: &mut UdpSocket) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    /// Receives a coalesced payload into caller-owned storage.
+    fn recv_coalesced(
+        _socket: &UdpSocket,
+        _buffer: &mut [u8],
+    ) -> io::Result<CoalescedDatagrams> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+/// Native sockets without an accelerated UDP implementation.
+pub struct NoUdpAcceleration;
+
+impl UdpAcceleration for NoUdpAcceleration {}

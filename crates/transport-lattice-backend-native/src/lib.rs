@@ -5,6 +5,10 @@
 #![cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 #![warn(missing_docs)]
 
+/// Internal extension boundary for OS backend implementations.
+#[doc(hidden)]
+pub mod acceleration;
+
 mod sys;
 mod tcp;
 mod udp;
