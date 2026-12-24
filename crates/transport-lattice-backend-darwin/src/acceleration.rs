@@ -278,9 +278,8 @@ fn udp_batch_benchmark() -> std::io::Result<()> {
         sender.connect(receiver.local_addr()?)?;
         for size in [64, 512, 1200] {
             for batch in [8, 32] {
-                let payloads: Vec<Vec<u8>> = (0..batch)
-                    .map(|index| vec![index as u8; size])
-                    .collect();
+                let payloads: Vec<Vec<u8>> =
+                    (0..batch).map(|index| vec![index as u8; size]).collect();
                 let packets: Vec<&[u8]> = payloads.iter().map(Vec::as_slice).collect();
                 let mut buffer = vec![0; size + 1];
                 for mode in ["ordinary", "batch"] {
