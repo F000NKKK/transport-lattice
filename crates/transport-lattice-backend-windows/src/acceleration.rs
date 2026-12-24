@@ -20,6 +20,22 @@ fn socket_error() -> io::Error {
     io::Error::from_raw_os_error(unsafe { WSAGetLastError() })
 }
 
+fn udp_option_supported(socket: &UdpSocket, option: i32) -> bool {
+    let mut value = 0u32;
+    let mut len = 4;
+    // SAFETY: the live socket and writable DWORD storage are valid.
+    let result = unsafe {
+        getsockopt(
+            socket.as_raw_socket() as usize,
+            IPPROTO_UDP,
+            option,
+            &raw mut value,
+            &raw mut len,
+        )
+    };
+    result == 0 && len == 4
+}
+
 fn reset_option(socket: &UdpSocket, option: i32) -> io::Result<()> {
     let mut value = 0u32;
     let mut len = 4;
@@ -280,23 +296,16 @@ impl transport_lattice_backend_native::acceleration::UdpAcceleration for Windows
     type CoalescedState = WindowsCoalescedState;
 
     fn capabilities(socket: &UdpSocket) -> UdpCapabilities {
-        let mut value = 0u32;
-        let mut len = 4;
-        // SAFETY: the live socket and writable DWORD storage are valid.
-        let result = unsafe {
-            getsockopt(
-                socket.as_raw_socket() as usize,
-                IPPROTO_UDP,
-                UDP_RECV_MAX_COALESCED_SIZE,
-                &raw mut value,
-                &raw mut len,
-            )
-        };
-        if result == 0 && len == 4 && recv_msg_function(socket).is_ok() {
-            UdpCapabilities::COALESCED_RECEIVE
-        } else {
-            UdpCapabilities::empty()
+        let mut capabilities = UdpCapabilities::empty();
+        if udp_option_supported(socket, UDP_SEND_MSG_SIZE) {
+            capabilities |= UdpCapabilities::SEGMENTED_SEND;
         }
+        if udp_option_supported(socket, UDP_RECV_MAX_COALESCED_SIZE)
+            && recv_msg_function(socket).is_ok()
+        {
+            capabilities |= UdpCapabilities::COALESCED_RECEIVE;
+        }
+        capabilities
     }
 
     fn enable_coalescing(socket: &UdpSocket) -> io::Result<Self::CoalescedState> {
