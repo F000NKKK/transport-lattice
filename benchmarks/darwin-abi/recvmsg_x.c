@@ -53,6 +53,31 @@ int main(void) {
                    !!(msg.header.msg_flags & MSG_TRUNC));
         }
     }
+    /* Repeat with a real array, including a zero-length datagram. */
+    char buffers[4][4] = {{0}};
+    struct iovec vectors[4] = {0};
+    struct probe_message messages[4] = {0};
+    for (size_t i = 0; i < 4; ++i) {
+        vectors[i].iov_base = buffers[i];
+        vectors[i].iov_len = sizeof(buffers[i]);
+        messages[i].header.msg_iov = &vectors[i];
+        messages[i].header.msg_iovlen = 1;
+        require(send(tx, payloads[i], strlen(payloads[i]), 0) == (ssize_t)strlen(payloads[i]), "send array");
+    }
+    size_t offset = 0;
+    while (offset < 4) {
+        ssize_t n = receive(rx, messages + offset, (unsigned int)(4 - offset), MSG_DONTWAIT);
+        require(n > 0 && (size_t)n <= 4 - offset, "receive array");
+        offset += (size_t)n;
+    }
+    for (size_t i = 0; i < 4; ++i) {
+        size_t expected = strlen(payloads[i]);
+        size_t copied = expected < sizeof(buffers[i]) ? expected : sizeof(buffers[i]);
+        printf("C mode=array input=%zu copied=%zu flags=%#x trunc=%d payload_ok=%d\n",
+               expected, messages[i].data_len, messages[i].header.msg_flags,
+               !!(messages[i].header.msg_flags & MSG_TRUNC),
+               memcmp(buffers[i], payloads[i], copied) == 0);
+    }
     close(rx); close(tx);
     return 0;
 }
