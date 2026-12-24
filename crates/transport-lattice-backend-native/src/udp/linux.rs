@@ -131,3 +131,22 @@ pub(super) fn udp_option_supported(socket: &StdUdpSocket, option: libc::c_int) -
     }
 }
 
+
+pub(super) fn enable_coalescing(socket: &StdUdpSocket) -> io::Result<()> {
+    use std::{mem, os::fd::AsRawFd};
+    let enabled: libc::c_int = 1;
+    // SAFETY: the option points to an initialized integer of the given size.
+    let result = unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(),
+            libc::IPPROTO_UDP,
+            104, // Linux UAPI UDP_GRO.
+            (&enabled as *const libc::c_int).cast(),
+            mem::size_of_val(&enabled) as libc::socklen_t,
+        )
+    };
+    if result < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}

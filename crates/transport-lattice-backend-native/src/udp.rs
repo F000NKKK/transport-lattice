@@ -150,21 +150,7 @@ pub struct CoalescedUdpSocket(ConnectedUdpSocket);
 impl ConnectedUdpSocket {
     /// Consumes the ordinary socket and enables Linux UDP GRO.
     fn into_gro(self) -> io::Result<CoalescedUdpSocket> {
-        use std::{mem, os::fd::AsRawFd};
-        let enabled: libc::c_int = 1;
-        // SAFETY: the option points to an initialized integer of the given size.
-        let result = unsafe {
-            libc::setsockopt(
-                self.0.get_ref().as_raw_fd(),
-                libc::IPPROTO_UDP,
-                104, // Linux UAPI UDP_GRO.
-                (&enabled as *const libc::c_int).cast(),
-                mem::size_of_val(&enabled) as libc::socklen_t,
-            )
-        };
-        if result < 0 {
-            return Err(io::Error::last_os_error());
-        }
+        linux::enable_coalescing(self.0.get_ref())?;
         Ok(CoalescedUdpSocket(self))
     }
 }
@@ -222,8 +208,8 @@ impl ConnectedUdpSocket {
 }
 
 use transport_lattice_platform::acceleration::{
-    AcceleratedUdpSend, CapabilityProvider, CapabilitySet, CoalescedDatagrams,
-    CoalescedUdpReceive, EnableCoalescedReceive, UdpCapabilities,
+    AcceleratedUdpSend, CapabilityProvider, CapabilitySet, CoalescedDatagrams, CoalescedUdpReceive,
+    EnableCoalescedReceive, UdpCapabilities,
 };
 
 impl CapabilityProvider for ConnectedUdpSocket {
