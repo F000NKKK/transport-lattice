@@ -326,6 +326,54 @@ fn extended_receive_preserves_unfilled_slots() -> std::io::Result<()> {
     Ok(())
 }
 
+#[test]
+#[ignore = "extended receive semantics under investigation"]
+fn extended_receive_empty_datagram_followed_by_would_block() -> std::io::Result<()> {
+    use std::{
+        io,
+        net::UdpSocket,
+        time::{Duration, Instant},
+    };
+    if batch_symbols().1.is_none() {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    for address in ["127.0.0.1:0", "[::1]:0"] {
+        for offered in [1, 2] {
+            let receiver = UdpSocket::bind(address)?;
+            let sender = UdpSocket::bind(address)?;
+            sender.connect(receiver.local_addr()?)?;
+            receiver.set_nonblocking(true)?;
+            sender.send(b"")?;
+            let mut buffers = [[42u8; 8]; 2];
+            let mut slots = buffers.each_mut().map(|buffer| ReceiveSlot {
+                buffer,
+                len: usize::MAX,
+                truncated: true,
+            });
+            let mut overflow = Vec::new();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                match recv_batch(&receiver, &mut slots[..offered], &mut overflow) {
+                    Ok(1) => {
+                        assert_eq!(slots[0].len, 0);
+                        assert!(!slots[0].truncated);
+                        break;
+                    }
+                    Ok(0) => {}
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                    Ok(_) => return Err(io::ErrorKind::InvalidData.into()),
+                    Err(error) => return Err(error),
+                }
+                if Instant::now() >= deadline {
+                    eprintln!("empty datagram lost or unreported: {address}, offered={offered}");
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Darwin-specific native UDP acceleration driver.
 pub struct DarwinUdpAcceleration;
 
