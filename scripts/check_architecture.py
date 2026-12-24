@@ -37,7 +37,7 @@ POLICY = {
     MODEL: {edge("ip-lattice-model")},
     TCP: {edge(MODEL), edge("ip-lattice-model")},
     UDP: {edge(MODEL), edge("ip-lattice-model")},
-    PLATFORM: {edge(ASYNC), edge("cap-potentia")},
+    PLATFORM: {edge(ASYNC), edge("cap-potentia-core")},
     NATIVE: {edge(PLATFORM), *(edge(ASYNC, target(os)) for os in BACKENDS),
              *(edge("libc", target(os)) for os in ("linux", "macos"))},
     FACADE: {*(edge(name) for name in (MODEL, TCP, UDP, PLATFORM)),
@@ -92,7 +92,7 @@ def violations(metadata):
                         or dep.get("path") is not None
                         or dep.get("registry") is not None):
                     errors.append(f"{name}: Async must use the canonical crates.io {FOUNDATION_VERSION} release")
-            if other == "cap-potentia":
+            if other == "cap-potentia-core":
                 if (dep.get("source") != REGISTRY_SOURCE or dep.get("req") != "=0.1.0"
                         or dep.get("path") is not None or dep.get("registry") is not None):
                     errors.append(f"{name}: Cap Potentia must use canonical crates.io 0.1.0")
@@ -160,8 +160,8 @@ def fixture():
                  "features": sorted(DEP_FEATURES.get((name, edge(dep, cfg, opt, kind)), set())),
                  "uses_default_features": (name, edge(dep, cfg, opt, kind)) not in NO_DEFAULTS,
                  "path": str(ROOT / "crates" / dep) if dep in POLICY else None,
-                 "source": REGISTRY_SOURCE if dep in (ASYNC, "ip-lattice-model", "cap-potentia") else None,
-                 "req": ASYNC_REQUIREMENT if dep == ASYNC else "=0.3.0" if dep == "ip-lattice-model" else "=0.1.0" if dep == "cap-potentia" else "*",
+                 "source": REGISTRY_SOURCE if dep in (ASYNC, "ip-lattice-model", "cap-potentia-core") else None,
+                 "req": ASYNC_REQUIREMENT if dep == ASYNC else "=0.3.0" if dep == "ip-lattice-model" else "=0.1.0" if dep == "cap-potentia-core" else "*",
                  "registry": None}
                 for dep, cfg, opt, kind in sorted(edges, key=repr)
             ],

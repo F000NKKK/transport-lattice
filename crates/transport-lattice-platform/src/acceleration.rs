@@ -2,15 +2,19 @@
 
 use std::{future::Future, io};
 
-pub use cap_potentia::{CapabilityProvider, CapabilitySet, Unsupported};
+pub use cap_potentia_core::{CapabilityProvider, CapabilitySet, Unsupported};
 
-cap_potentia::capabilities! {
+cap_potentia_core::capabilities! {
     /// Native UDP operations supported by a provider or socket.
     pub UdpCapabilities: u8 {
-        SEGMENTED_SEND = 1,
-        COALESCED_RECEIVE = 2,
-        BATCH_SEND = 4,
-        BATCH_RECEIVE = 8
+        /// Native segmentation of a UDP payload.
+        SEGMENTED_SEND = 1 << 0,
+        /// Native coalescing of received UDP datagrams.
+        COALESCED_RECEIVE = 1 << 1,
+        /// Native submission of independent datagrams in a batch.
+        BATCH_SEND = 1 << 2,
+        /// Native reception of independent datagrams in a batch.
+        BATCH_RECEIVE = 1 << 3
     }
 }
 
