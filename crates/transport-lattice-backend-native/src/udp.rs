@@ -337,3 +337,58 @@ fn send_batch_linux(socket: &StdUdpSocket, packets: &[&[u8]]) -> io::Result<usiz
         }
     }
 }
+
+use transport_lattice_platform::acceleration::{
+    AcceleratedUdpSend, CapabilityProvider, CapabilitySet, UdpCapabilities,
+};
+
+impl CapabilityProvider for ConnectedUdpSocket {
+    type Set = UdpCapabilities;
+
+    fn capabilities(&self) -> Self::Set {
+        #[cfg(target_os = "linux")]
+        {
+            let mut capabilities = UdpCapabilities::BATCH_SEND;
+            if udp_option_supported(self.0.get_ref(), 103) {
+                capabilities = capabilities | UdpCapabilities::SEGMENTED_SEND;
+            }
+            if udp_option_supported(self.0.get_ref(), 104) {
+                capabilities = capabilities | UdpCapabilities::COALESCED_RECEIVE;
+            }
+            capabilities
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            UdpCapabilities::empty()
+        }
+    }
+}
+
+impl AcceleratedUdpSend for ConnectedUdpSocket {
+    #[cfg(target_os = "linux")]
+    async fn send_segmented(&self, payload: &[u8], segment_size: u16) -> io::Result<()> {
+        ConnectedUdpSocket::send_segmented(self, payload, segment_size).await
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn send_batch(&self, packets: &[&[u8]]) -> io::Result<usize> {
+        ConnectedUdpSocket::send_batch(self, packets).await
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn udp_option_supported(socket: &StdUdpSocket, option: libc::c_int) -> bool {
+    use std::{mem, os::fd::AsRawFd};
+    let mut value: libc::c_int = 0;
+    let mut len = mem::size_of_val(&value) as libc::socklen_t;
+    // SAFETY: getsockopt receives writable storage and its exact capacity.
+    unsafe {
+        libc::getsockopt(
+            socket.as_raw_fd(),
+            libc::IPPROTO_UDP,
+            option,
+            (&mut value as *mut libc::c_int).cast(),
+            &mut len,
+        ) == 0
+    }
+}
