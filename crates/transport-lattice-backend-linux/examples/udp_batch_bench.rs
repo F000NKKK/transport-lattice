@@ -22,9 +22,8 @@ fn main() {
                 let sender = provider.adopt_connected_udp(raw).unwrap();
                 for size in [64usize, 512, 1200] {
                     for count in [8usize, 32, 64] {
-                        let payload: Vec<Vec<u8>> = (0..count)
-                            .map(|index| vec![index as u8; size])
-                            .collect();
+                        let payload: Vec<Vec<u8>> =
+                            (0..count).map(|index| vec![index as u8; size]).collect();
                         let packets: Vec<&[u8]> = payload.iter().map(Vec::as_slice).collect();
                         let mut storage = vec![vec![0; size]; count];
                         let mut slots: Vec<_> = storage
@@ -48,7 +47,8 @@ fn main() {
                                     if batch_send {
                                         let mut sent = 0;
                                         while sent < count {
-                                            let n = sender.send_batch(&packets[sent..]).await.unwrap();
+                                            let n =
+                                                sender.send_batch(&packets[sent..]).await.unwrap();
                                             assert!(n > 0);
                                             sent += n;
                                         }
@@ -60,7 +60,10 @@ fn main() {
                                     if batch_recv {
                                         let mut received = 0;
                                         while received < count {
-                                            let n = receiver.recv_batch(&mut slots[received..]).await.unwrap();
+                                            let n = receiver
+                                                .recv_batch(&mut slots[received..])
+                                                .await
+                                                .unwrap();
                                             assert!(n > 0);
                                             received += n;
                                         }
@@ -77,11 +80,16 @@ fn main() {
                                         assert_eq!(&slot.buffer[..], *expected);
                                     }
                                 }
-                                *sample = start.elapsed().as_secs_f64() * 1e9 / (500 * count) as f64;
+                                *sample =
+                                    start.elapsed().as_secs_f64() * 1e9 / (500 * count) as f64;
                             }
                             samples.sort_by(f64::total_cmp);
                             let ns = samples[2];
-                            println!("{local},{size},{count},{mode},{ns:.3},{:.0},{:.3}", 1e9 / ns, size as f64 * 8.0 / ns);
+                            println!(
+                                "{local},{size},{count},{mode},{ns:.3},{:.0},{:.3}",
+                                1e9 / ns,
+                                size as f64 * 8.0 / ns
+                            );
                         }
                     }
                 }

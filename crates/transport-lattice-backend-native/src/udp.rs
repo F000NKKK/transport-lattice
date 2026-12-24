@@ -272,6 +272,8 @@ impl<D: UdpAcceleration> transport_lattice_platform::acceleration::AcceleratedUd
         if slots.is_empty() {
             return Ok(0);
         }
-        self.0.read_with(|socket| D::recv_batch(socket, slots)).await
+        self.0
+            .read_with(|socket| D::recv_batch(socket, slots))
+            .await
     }
 }
