@@ -20,6 +20,20 @@ pub trait UdpAcceleration: Send + Sync + 'static {
     /// batch receive buffer. Borrowed slices retain their original contract.
     const BATCH_RECEIVE_PADDING: usize = 0;
 
+    /// Allocates initialized storage for an owned receive slot, including
+    /// backend-required padding. The caller retains the logical capacity.
+    fn allocate_batch_receive_buffer(capacity: usize) -> io::Result<Vec<u8>> {
+        let physical = capacity
+            .checked_add(Self::BATCH_RECEIVE_PADDING)
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        let mut buffer = Vec::new();
+        buffer
+            .try_reserve_exact(physical)
+            .map_err(|_| io::ErrorKind::OutOfMemory)?;
+        buffer.resize(physical, 0);
+        Ok(buffer)
+    }
+
     /// Prepares an adopted socket for ordinary datagram semantics.
     ///
     /// Backends must reject or disable incompatible socket-wide offload
