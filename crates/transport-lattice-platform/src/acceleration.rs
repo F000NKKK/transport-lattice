@@ -62,3 +62,44 @@ pub trait EnableCoalescedReceive: CapabilityProvider<Set = UdpCapabilities> + Si
     /// Enables native coalescing without a software fallback.
     fn into_coalesced(self) -> io::Result<Self::Receiver>;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::task::{Context, Poll, Waker};
+
+    struct UnsupportedSocket;
+
+    impl CapabilityProvider for UnsupportedSocket {
+        type Set = UdpCapabilities;
+
+        fn capabilities(&self) -> Self::Set {
+            UdpCapabilities::empty()
+        }
+    }
+
+    impl AcceleratedUdpSend for UnsupportedSocket {}
+
+    fn ready<T>(future: impl Future<Output = T>) -> T {
+        let mut future = std::pin::pin!(future);
+        match future.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+            Poll::Ready(value) => value,
+            Poll::Pending => panic!("unsupported operation suspended"),
+        }
+    }
+
+    #[test]
+    fn unsupported_operations_do_not_emulate_sends() {
+        let socket = UnsupportedSocket;
+        assert!(!socket.supports(UdpCapabilities::SEGMENTED_SEND));
+        assert!(!socket.supports(UdpCapabilities::BATCH_SEND));
+        assert_eq!(
+            ready(socket.send_segmented(b"payload", 4)).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+        assert_eq!(
+            ready(socket.send_batch(&[b"payload"])).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+    }
+}

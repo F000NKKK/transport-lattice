@@ -120,7 +120,7 @@ impl ConnectedUdpSocket {
     /// The kernel may segment in software or delegate to the network device.
     /// Unsupported requests return the native error without a silent fallback.
     /// This operation does not guarantee hardware execution.
-    pub async fn send_segmented(&self, data: &[u8], segment_size: u16) -> io::Result<()> {
+    async fn send_segmented_native(&self, data: &[u8], segment_size: u16) -> io::Result<()> {
         if segment_size == 0 || data.is_empty() || data.len() > usize::from(u16::MAX) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -286,7 +286,7 @@ impl ConnectedUdpSocket {
     /// Returns the number accepted by the kernel; callers must retry only
     /// the remaining suffix. Empty datagrams are supported. At most 64
     /// datagrams are submitted per call, without heap allocation.
-    pub async fn send_batch(&self, packets: &[&[u8]]) -> io::Result<usize> {
+    async fn send_batch_native(&self, packets: &[&[u8]]) -> io::Result<usize> {
         if packets.is_empty() {
             return Ok(0);
         }
@@ -357,12 +357,12 @@ impl CapabilityProvider for ConnectedUdpSocket {
 impl AcceleratedUdpSend for ConnectedUdpSocket {
     #[cfg(target_os = "linux")]
     async fn send_segmented(&self, payload: &[u8], segment_size: u16) -> io::Result<()> {
-        ConnectedUdpSocket::send_segmented(self, payload, segment_size).await
+        ConnectedUdpSocket::send_segmented_native(self, payload, segment_size).await
     }
 
     #[cfg(target_os = "linux")]
     async fn send_batch(&self, packets: &[&[u8]]) -> io::Result<usize> {
-        ConnectedUdpSocket::send_batch(self, packets).await
+        ConnectedUdpSocket::send_batch_native(self, packets).await
     }
 }
 

@@ -1,6 +1,6 @@
 #[cfg(target_os = "linux")]
 fn main() {
-    use transport_lattice_platform::acceleration::{CoalescedUdpReceive, EnableCoalescedReceive};
+    use transport_lattice_platform::acceleration::{AcceleratedUdpSend, CoalescedUdpReceive, EnableCoalescedReceive};
     use std::time::{Duration, Instant};
     use transport_lattice_backend_native::{NativeProvider, Reactor};
     use transport_lattice_platform::{ConnectedUdpSocket, UdpBind, UdpConnect, UdpSocket};

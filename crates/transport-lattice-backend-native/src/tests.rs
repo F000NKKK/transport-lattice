@@ -387,4 +387,4 @@ fn udp_batch_preserves_variable_lengths_and_empty_datagrams() {
 }
 
 #[cfg(target_os = "linux")]
-use transport_lattice_platform::acceleration::{CoalescedUdpReceive, EnableCoalescedReceive};
+use transport_lattice_platform::acceleration::{AcceleratedUdpSend, CoalescedUdpReceive, EnableCoalescedReceive};
