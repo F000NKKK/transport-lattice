@@ -152,7 +152,10 @@ impl<D: UdpAcceleration> ConnectedUdpSocket<D> {
 
 /// Dedicated connected UDP receiver with native coalescing enabled.
 /// Ordinary receive methods are deliberately not exposed.
-pub struct CoalescedUdpSocket<D = NoUdpAcceleration>(ConnectedUdpSocket<D>);
+pub struct CoalescedUdpSocket<D: UdpAcceleration = NoUdpAcceleration>(
+    ConnectedUdpSocket<D>,
+    D::CoalescedState,
+);
 
 impl<D: UdpAcceleration> ConnectedUdpSocket<D> {
     /// Consumes the ordinary socket and enables native coalescing.
@@ -160,8 +163,8 @@ impl<D: UdpAcceleration> ConnectedUdpSocket<D> {
         if !self.supports(UdpCapabilities::COALESCED_RECEIVE) {
             return Err(io::ErrorKind::Unsupported.into());
         }
-        D::enable_coalescing(self.0.get_ref())?;
-        Ok(CoalescedUdpSocket(self))
+        let state = D::enable_coalescing(self.0.get_ref())?;
+        Ok(CoalescedUdpSocket(self, state))
     }
 }
 
@@ -174,7 +177,7 @@ impl<D: UdpAcceleration> CoalescedUdpSocket<D> {
         }
         self.0
             .0
-            .read_with(|socket| D::recv_coalesced(socket, buffer))
+            .read_with(|socket| D::recv_coalesced(socket, &self.1, buffer))
             .await
     }
 

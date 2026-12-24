@@ -279,6 +279,8 @@ fn receive_coalesced(
 pub struct WindowsUdpAcceleration;
 
 impl transport_lattice_backend_native::acceleration::UdpAcceleration for WindowsUdpAcceleration {
+    type CoalescedState = ();
+
     fn send_segmented(socket: &UdpSocket, payload: &[u8], segment_size: u16) -> io::Result<usize> {
         let mut buffer = WsaBuf {
             len: u32::try_from(payload.len()).map_err(|_| io::ErrorKind::InvalidInput)?,

@@ -8,6 +8,9 @@ use transport_lattice_platform::acceleration::{CoalescedDatagrams, UdpCapabiliti
 /// Implementations must preserve datagram boundaries and return WouldBlock
 /// when readiness must be awaited. No operation may silently emulate support.
 pub trait UdpAcceleration: Send + Sync + 'static {
+    /// Backend-owned state retained for the lifetime of a coalesced receiver.
+    type CoalescedState: Send + Sync + 'static;
+
     /// Observes native support on the supplied socket.
     fn capabilities(_socket: &UdpSocket) -> UdpCapabilities {
         UdpCapabilities::empty()
@@ -44,12 +47,16 @@ pub trait UdpAcceleration: Send + Sync + 'static {
     }
 
     /// Enables coalesced receive before the socket is exposed in coalesced receive mode.
-    fn enable_coalescing(_socket: &UdpSocket) -> io::Result<()> {
+    fn enable_coalescing(_socket: &UdpSocket) -> io::Result<Self::CoalescedState> {
         Err(io::ErrorKind::Unsupported.into())
     }
 
     /// Receives a coalesced payload into caller-owned storage.
-    fn recv_coalesced(_socket: &UdpSocket, _buffer: &mut [u8]) -> io::Result<CoalescedDatagrams> {
+    fn recv_coalesced(
+        _socket: &UdpSocket,
+        _state: &Self::CoalescedState,
+        _buffer: &mut [u8],
+    ) -> io::Result<CoalescedDatagrams> {
         Err(io::ErrorKind::Unsupported.into())
     }
 }
@@ -57,4 +64,6 @@ pub trait UdpAcceleration: Send + Sync + 'static {
 /// Native sockets without an accelerated UDP implementation.
 pub struct NoUdpAcceleration;
 
-impl UdpAcceleration for NoUdpAcceleration {}
+impl UdpAcceleration for NoUdpAcceleration {
+    type CoalescedState = ();
+}

@@ -165,6 +165,8 @@ pub(super) fn enable_coalescing(socket: &StdUdpSocket) -> io::Result<()> {
 pub struct LinuxUdpAcceleration;
 
 impl transport_lattice_backend_native::acceleration::UdpAcceleration for LinuxUdpAcceleration {
+    type CoalescedState = ();
+
     fn prepare_socket(socket: &StdUdpSocket) -> io::Result<()> {
         use std::{mem, os::fd::AsRawFd};
         for option in [103, 104] {
@@ -231,7 +233,11 @@ impl transport_lattice_backend_native::acceleration::UdpAcceleration for LinuxUd
         enable_coalescing(socket)
     }
 
-    fn recv_coalesced(socket: &StdUdpSocket, buffer: &mut [u8]) -> io::Result<CoalescedDatagrams> {
+    fn recv_coalesced(
+        socket: &StdUdpSocket,
+        _state: &Self::CoalescedState,
+        buffer: &mut [u8],
+    ) -> io::Result<CoalescedDatagrams> {
         recv_gro_linux(socket, buffer)
     }
 }
