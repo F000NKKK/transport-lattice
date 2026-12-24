@@ -289,3 +289,51 @@ impl NativeProvider {
         Ok(ConnectedUdpSocket(self.reactor.register(socket)?))
     }
 }
+
+#[cfg(target_os = "linux")]
+impl ConnectedUdpSocket {
+    /// Sends a prefix of independent datagrams in one Linux sendmmsg call.
+    ///
+    /// Returns the number accepted by the kernel; callers must retry only
+    /// the remaining suffix. Empty datagrams are supported. At most 64
+    /// datagrams are submitted per call, without heap allocation.
+    pub async fn send_batch(&self, packets: &[&[u8]]) -> io::Result<usize> {
+        if packets.is_empty() {
+            return Ok(0);
+        }
+        self.0
+            .write_with(|socket| send_batch_linux(socket, packets))
+            .await
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn send_batch_linux(socket: &StdUdpSocket, packets: &[&[u8]]) -> io::Result<usize> {
+    use std::{mem, os::fd::AsRawFd};
+    const LIMIT: usize = 64;
+    let count = packets.len().min(LIMIT);
+    // SAFETY: zero initializes unused C message fields. Each iovec points
+    // into an immutable caller buffer, and sendmmsg reads only these bytes.
+    // The kernel writes message lengths into the local message array.
+    unsafe {
+        let mut vectors: [libc::iovec; LIMIT] = mem::zeroed();
+        let mut messages: [libc::mmsghdr; LIMIT] = mem::zeroed();
+        for index in 0..count {
+            vectors[index].iov_base = packets[index].as_ptr().cast_mut().cast();
+            vectors[index].iov_len = packets[index].len();
+            messages[index].msg_hdr.msg_iov = &mut vectors[index];
+            messages[index].msg_hdr.msg_iovlen = 1;
+        }
+        let result = libc::sendmmsg(
+            socket.as_raw_fd(),
+            messages.as_mut_ptr(),
+            count as libc::c_uint,
+            libc::MSG_DONTWAIT,
+        );
+        if result < 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(result as usize)
+        }
+    }
+}
