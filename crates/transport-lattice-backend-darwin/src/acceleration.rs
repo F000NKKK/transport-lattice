@@ -143,21 +143,33 @@ fn recv_batch(
         return Ok(0);
     }
     let receive = batch_symbols().1.ok_or(io::ErrorKind::Unsupported)?;
-    // A full-size staging buffer avoids relying on Darwin's truncation flag.
-    // UDP payloads on ordinary IPv4/IPv6 sockets fit within 65535 bytes.
-    let mut staging = Vec::<u8>::with_capacity(count * 65536);
-    // SAFETY: zero initializes optional C descriptor fields.
-    let mut vectors: [IoVec; 32] = unsafe { std::mem::zeroed() };
-    // SAFETY: all fields admit zero.
+    // Each datagram has enough aggregate iovec capacity to avoid truncation
+    // inside the kernel. Only the excess beyond the caller's buffer is staged.
+    const MAX_DATAGRAM: usize = 65536;
+    let overflow_len: usize = slots[..count]
+        .iter()
+        .map(|slot| MAX_DATAGRAM.saturating_sub(slot.buffer.len()))
+        .sum();
+    let mut overflow = Vec::<u8>::with_capacity(overflow_len);
+    // SAFETY: all descriptor fields admit zero.
+    let mut vectors: [[IoVec; 2]; 32] = unsafe { std::mem::zeroed() };
     let mut messages: [Message; 32] = unsafe { std::mem::zeroed() };
-    for (index, buffer) in staging.spare_capacity_mut()[..count * 65536]
-        .chunks_exact_mut(65536)
-        .enumerate()
-    {
-        vectors[index].base = buffer.as_mut_ptr().cast();
-        vectors[index].len = buffer.len();
-        messages[index].iov = (&raw mut vectors[index]).cast();
-        messages[index].iov_len = 1;
+    let mut offset = 0;
+    for (index, slot) in slots[..count].iter_mut().enumerate() {
+        let direct = slot.buffer.len().min(MAX_DATAGRAM);
+        let excess = MAX_DATAGRAM - direct;
+        vectors[index][0].base = slot.buffer.as_mut_ptr().cast();
+        vectors[index][0].len = direct;
+        // SAFETY: each excess range is disjoint and inside the allocation.
+        vectors[index][1].base = unsafe { overflow.as_mut_ptr().add(offset) }.cast();
+        vectors[index][1].len = excess;
+        offset += excess;
+        messages[index].iov = if direct == 0 {
+            (&raw mut vectors[index][1]).cast()
+        } else {
+            (&raw mut vectors[index][0]).cast()
+        };
+        messages[index].iov_len = if direct == 0 || excess == 0 { 1 } else { 2 };
     }
     // SAFETY: descriptors refer to distinct writable buffers for the call.
     // Darwin MSG_DONTWAIT is 0x80.
@@ -175,12 +187,7 @@ fn recv_batch(
     if received as usize > count {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    for (index, (slot, message)) in slots
-        .iter_mut()
-        .zip(&messages)
-        .take(received as usize)
-        .enumerate()
-    {
+    for (slot, message) in slots.iter_mut().zip(&messages).take(received as usize) {
         #[cfg(test)]
         eprintln!(
             "recvmsg_x: capacity={}, data_len={}, flags={:#x}",
@@ -192,17 +199,6 @@ fn recv_batch(
             return Err(io::ErrorKind::InvalidData.into());
         }
         slot.len = message.data_len.min(slot.buffer.len());
-        let start = index * 65536;
-        // SAFETY: the successful syscall initialized the reported prefix of
-        // this descriptor; the allocation remains live and does not overlap.
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                staging.as_ptr().add(start),
-                slot.buffer.as_mut_ptr(),
-                slot.len,
-            );
-        }
-        // Darwin MSG_TRUNC is 0x10.
         slot.truncated = message.data_len > slot.buffer.len();
     }
     Ok(received as usize)
