@@ -43,6 +43,7 @@ POLICY = {
     FACADE: {*(edge(name) for name in (MODEL, TCP, UDP, PLATFORM)),
              *(edge(name, target(os), True) for os, name in BACKENDS.items())},
     **{name: {edge(NATIVE, target(os))} for os, name in BACKENDS.items()},
+    BACKENDS['windows']: {edge(NATIVE, target('windows')), edge(PLATFORM, target('windows'))},
     BACKENDS['linux']: {edge(NATIVE, target('linux')), edge(PLATFORM, target('linux')), edge('libc', target('linux'))},
 }
 FEATURES = {

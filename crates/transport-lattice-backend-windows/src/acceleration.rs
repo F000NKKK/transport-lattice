@@ -1,10 +1,11 @@
 //! Windows-specific acceleration boundary.
 use std::{io, net::UdpSocket, os::windows::io::AsRawSocket};
 
+use transport_lattice_platform::acceleration::{CoalescedDatagrams, UdpCapabilities};
+
 const IPPROTO_UDP: i32 = 17;
 const UDP_SEND_MSG_SIZE: i32 = 2;
 const UDP_RECV_MAX_COALESCED_SIZE: i32 = 3;
-#[cfg(test)]
 const UDP_COALESCED_INFO: i32 = 3;
 
 #[link(name = "ws2_32")]
@@ -104,7 +105,6 @@ unsafe extern "system" {
 }
 
 // Winsock ancillary data uses pointer-sized alignment.
-#[cfg(test)]
 fn coalesced_segment_size(control: &[u8], payload_len: usize) -> io::Result<Option<usize>> {
     let header_len = size_of::<ControlHeader>();
     let alignment = size_of::<usize>();
@@ -137,7 +137,6 @@ fn coalesced_segment_size(control: &[u8], payload_len: usize) -> io::Result<Opti
     Ok(segment)
 }
 
-#[cfg(test)]
 #[repr(C)]
 struct Guid {
     data1: u32,
@@ -146,7 +145,6 @@ struct Guid {
     data4: [u8; 8],
 }
 
-#[cfg(test)]
 type RecvMsg = unsafe extern "system" fn(
     usize,
     *mut WsaMsg,
@@ -155,7 +153,6 @@ type RecvMsg = unsafe extern "system" fn(
     *mut core::ffi::c_void,
 ) -> i32;
 
-#[cfg(test)]
 #[link(name = "ws2_32")]
 unsafe extern "system" {
     fn WSAIoctl(
@@ -171,7 +168,6 @@ unsafe extern "system" {
     ) -> i32;
 }
 
-#[cfg(test)]
 fn recv_msg_function(socket: &UdpSocket) -> io::Result<RecvMsg> {
     let guid = Guid {
         data1: 0xf689d7c8,
@@ -224,7 +220,6 @@ impl<'a> CoalescedReceiver<'a> {
     }
 }
 
-#[cfg(test)]
 fn receive_coalesced(
     socket: &UdpSocket,
     receive: RecvMsg,
@@ -275,11 +270,61 @@ fn receive_coalesced(
     Ok((len, coalesced_segment_size(metadata, len)?))
 }
 
+/// Socket-provider-specific receive extension retained by the native receiver.
+pub struct WindowsCoalescedState(RecvMsg);
+
 /// Winsock UDP acceleration driver.
 pub struct WindowsUdpAcceleration;
 
 impl transport_lattice_backend_native::acceleration::UdpAcceleration for WindowsUdpAcceleration {
-    type CoalescedState = ();
+    type CoalescedState = WindowsCoalescedState;
+
+    fn capabilities(socket: &UdpSocket) -> UdpCapabilities {
+        let mut value = 0u32;
+        let mut len = 4;
+        // SAFETY: the live socket and writable DWORD storage are valid.
+        let result = unsafe {
+            getsockopt(
+                socket.as_raw_socket() as usize,
+                IPPROTO_UDP,
+                UDP_RECV_MAX_COALESCED_SIZE,
+                &raw mut value,
+                &raw mut len,
+            )
+        };
+        if result == 0 && len == 4 && recv_msg_function(socket).is_ok() {
+            UdpCapabilities::COALESCED_RECEIVE
+        } else {
+            UdpCapabilities::empty()
+        }
+    }
+
+    fn enable_coalescing(socket: &UdpSocket) -> io::Result<Self::CoalescedState> {
+        let receive = recv_msg_function(socket)?;
+        // SAFETY: the live socket and initialized DWORD are valid.
+        let result = unsafe {
+            setsockopt(
+                socket.as_raw_socket() as usize,
+                IPPROTO_UDP,
+                UDP_RECV_MAX_COALESCED_SIZE,
+                &65535u32,
+                4,
+            )
+        };
+        if result != 0 {
+            return Err(socket_error());
+        }
+        Ok(WindowsCoalescedState(receive))
+    }
+
+    fn recv_coalesced(
+        socket: &UdpSocket,
+        state: &Self::CoalescedState,
+        buffer: &mut [u8],
+    ) -> io::Result<CoalescedDatagrams> {
+        let (len, segment_size) = receive_coalesced(socket, state.0, buffer)?;
+        Ok(CoalescedDatagrams { len, segment_size })
+    }
 
     fn send_segmented(socket: &UdpSocket, payload: &[u8], segment_size: u16) -> io::Result<usize> {
         let mut buffer = WsaBuf {

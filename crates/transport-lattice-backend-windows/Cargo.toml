@@ -9,3 +9,4 @@ description = "Native Winsock TCP and UDP provider for Transport Lattice."
 
 [target.'cfg(target_os = "windows")'.dependencies]
 transport-lattice-backend-native.workspace = true
+transport-lattice-platform.workspace = true
