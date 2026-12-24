@@ -1,9 +1,7 @@
 //! Backend injection boundary for native UDP acceleration.
 
 use std::{io, net::UdpSocket};
-use transport_lattice_platform::acceleration::{
-    CapabilitySet, CoalescedDatagrams, UdpCapabilities,
-};
+use transport_lattice_platform::acceleration::{CoalescedDatagrams, UdpCapabilities};
 
 /// Nonblocking native operations supplied by an OS backend.
 ///
