@@ -176,14 +176,10 @@ fn recv_batch(
         return Err(io::ErrorKind::InvalidData.into());
     }
     let completed = &messages[..received as usize];
-    if completed
-        .iter()
-        .zip(slots.iter())
-        .any(|(message, slot)| {
-            let direct = slot.buffer.len().min(65536);
-            message.data_len > direct + usize::from(direct < 65536)
-        })
-    {
+    if completed.iter().zip(slots.iter()).any(|(message, slot)| {
+        let direct = slot.buffer.len().min(65536);
+        message.data_len > direct + usize::from(direct < 65536)
+    }) {
         return Err(io::ErrorKind::InvalidData.into());
     }
     for (slot, message) in slots.iter_mut().zip(completed) {
