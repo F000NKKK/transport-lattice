@@ -185,13 +185,25 @@ jobs:
           objdump="$llvm/llvm-objdump"
           if [[ "$RUNNER_OS" == Windows ]]; then objdump="$objdump.exe"; fi
           rustc -vV > codegen/compiler.txt
-          for crate in transport-lattice-tcp transport-lattice-udp transport-lattice-backend-native; do
+          case "$RUNNER_OS" in
+            Linux) backend=transport-lattice-backend-linux ;;
+            Windows) backend=transport-lattice-backend-windows ;;
+            macOS) backend=transport-lattice-backend-darwin ;;
+            *) exit 1 ;;
+          esac
+          for crate in transport-lattice-tcp transport-lattice-udp transport-lattice-backend-native "$backend"; do
             cargo rustc --release -p "$crate" --lib -- --emit=asm,obj
           done
           find target/release/deps -type f -name 'transport_lattice_*.s' -exec cp {} codegen/ \;
           while IFS= read -r -d '' object; do
             "$objdump" --disassemble --demangle "$object" > "codegen/$(basename "$object").disasm.txt"
           done < <(find target/release/deps -type f -name 'transport_lattice_*.o' -print0)
+          cargo test --release -p "$backend" --no-run --message-format=json > codegen/test-build.jsonl
+          python -c 'import json,sys; [print(x["executable"]) for line in sys.stdin if (x:=json.loads(line)).get("reason")=="compiler-artifact" and x.get("executable")]' < codegen/test-build.jsonl > codegen/executables.txt
+          while IFS= read -r executable; do
+            "$objdump" --disassemble --demangle "$executable" > "codegen/$(basename "$executable").linked.disasm.txt"
+          done < codegen/executables.txt
+          test -n "$(find codegen -name '*.linked.disasm.txt' -print -quit)"
           test -n "$(find codegen -name '*.disasm.txt' -print -quit)"
           grep -Ein '\b(stp|stnp|ldp|ldnp|prfm|movnt[a-z]*|vmovnt[a-z]*|sfence)\b' codegen/*.disasm.txt > codegen/cache-instructions.txt || true
       - uses: actions/upload-artifact@v4
