@@ -184,7 +184,7 @@ mod tests {
                         wire[9] = protocol;
                         wire[10..].copy_from_slice(&length.to_be_bytes());
                         assert_eq!(
-                            ipv4_seed(
+                            fold(ipv4_seed(
                                 Ipv4Address::new(source[0], source[1], source[2], source[3]),
                                 Ipv4Address::new(
                                     destination[0],
@@ -194,8 +194,8 @@ mod tests {
                                 ),
                                 protocol,
                                 length,
-                            ),
-                            sum_words(&wire, 0)
+                            )),
+                            fold(sum_words(&wire, 0))
                         );
                     }
                 }
