@@ -33,3 +33,29 @@ jobs:
         with:
           name: codecs-${{ matrix.os }}
           path: performance.csv
+  udp-gso:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100"
+      - name: Record kernel and CPU
+        run: |
+          uname -a
+          lscpu
+      - name: Verify UDP segmentation
+        run: cargo test -p transport-lattice-backend-native udp_segmentation_preserves_datagrams_and_short_tail
+      - name: Compare ordinary UDP and GSO loopback
+        run: |
+          set -o pipefail
+          cargo run --release -p transport-lattice-backend-native --example udp_gso_bench | tee udp-gso.csv
+      - uses: actions/upload-artifact@v4
+        with:
+          name: udp-gso-${{ matrix.os }}
+          path: udp-gso.csv
