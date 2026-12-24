@@ -279,3 +279,13 @@ fn recv_gro_linux(socket: &StdUdpSocket, buffer: &mut [u8]) -> io::Result<GroDat
         Ok(GroDatagrams { len, segment_size })
     }
 }
+
+impl NativeProvider {
+    /// Registers an application-owned connected UDP socket with this reactor.
+    /// Ownership transfers to the provider and nonblocking mode is enabled.
+    pub fn adopt_connected_udp(&self, socket: StdUdpSocket) -> io::Result<ConnectedUdpSocket> {
+        socket.peer_addr()?;
+        socket.set_nonblocking(true)?;
+        Ok(ConnectedUdpSocket(self.reactor.register(socket)?))
+    }
+}

@@ -45,6 +45,37 @@ fn main() {
                             let mode = if segmented { "gso" } else { "ordinary" };
                             println!("{local},{size},{count},{mode},{ns:.3},{:.0},{:.3}", 1e9 / ns, size as f64 * 8.0 / ns);
                         }
+                        // Establish a second pair with a known sender endpoint.
+                        // The sender is connected to the GRO receiver after binding.
+                        let raw = std::net::UdpSocket::bind(address).unwrap();
+                        let gro = UdpConnect::connect(&provider, address, raw.local_addr().unwrap())
+                            .await
+                            .unwrap()
+                            .into_gro()
+                            .unwrap();
+                        raw.connect(gro.local_addr().unwrap()).unwrap();
+                        let raw = provider.adopt_connected_udp(raw).unwrap();
+                        let mut aggregate = vec![0; payload.len()];
+                        let mut samples = [0.0; 5];
+                        for sample in &mut samples {
+                            let start = Instant::now();
+                            for _ in 0..500 {
+                                raw.send_segmented(&payload, size as u16).await.unwrap();
+                                let mut remaining = count;
+                                while remaining > 0 {
+                                    let received = gro.recv_coalesced(&mut aggregate).await.unwrap();
+                                    assert!(received.len > 0);
+                                    assert_eq!(received.segment_size.unwrap_or(received.len), size);
+                                    assert_eq!(received.len % size, 0);
+                                    assert_eq!(&aggregate[..received.len], &payload[..received.len]);
+                                    remaining = remaining.checked_sub(received.len / size).unwrap();
+                                }
+                            }
+                            *sample = start.elapsed().as_secs_f64() * 1e9 / (500 * count) as f64;
+                        }
+                        samples.sort_by(f64::total_cmp);
+                        let ns = samples[2];
+                        println!("{local},{size},{count},gso-gro,{ns:.3},{:.0},{:.3}", 1e9 / ns, size as f64 * 8.0 / ns);
                     }
                 }
             }
