@@ -111,3 +111,65 @@ where
         })
         .await
 }
+
+#[cfg(target_os = "linux")]
+impl ConnectedUdpSocket {
+    /// Sends a UDP segmentation offload request to the Linux kernel.
+    ///
+    /// Each resulting datagram contains at most `segment_size` payload bytes.
+    /// The kernel may segment in software or delegate to the network device.
+    /// Unsupported requests return the native error without a silent fallback.
+    /// This operation does not guarantee hardware execution.
+    pub async fn send_segmented(&self, data: &[u8], segment_size: u16) -> io::Result<()> {
+        if segment_size == 0 || data.is_empty() || data.len() > usize::from(u16::MAX) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let written = self
+            .0
+            .write_with(|socket| send_segmented_linux(socket, data, segment_size))
+            .await?;
+        if written != data.len() {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn send_segmented_linux(
+    socket: &StdUdpSocket,
+    data: &[u8],
+    segment_size: u16,
+) -> io::Result<usize> {
+    use std::{mem, os::fd::AsRawFd, ptr};
+
+    // cmsghdr alignment is required by CMSG_FIRSTHDR and CMSG_DATA.
+    let mut control = [0usize; 8];
+    let mut iov = libc::iovec {
+        iov_base: data.as_ptr().cast_mut().cast(),
+        iov_len: data.len(),
+    };
+    // SAFETY: msghdr is a C structure whose zero representation initializes
+    // unused pointers and lengths. All referenced buffers live through sendmsg.
+    unsafe {
+        let mut msg: libc::msghdr = mem::zeroed();
+        msg.msg_iov = &mut iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = control.as_mut_ptr().cast();
+        msg.msg_controllen = libc::CMSG_SPACE(mem::size_of::<u16>() as u32) as _;
+        let header = libc::CMSG_FIRSTHDR(&msg);
+        if header.is_null() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        (*header).cmsg_level = libc::IPPROTO_UDP;
+        (*header).cmsg_type = 103; // Linux UAPI UDP_SEGMENT.
+        (*header).cmsg_len = libc::CMSG_LEN(mem::size_of::<u16>() as u32) as _;
+        ptr::write_unaligned(libc::CMSG_DATA(header).cast::<u16>(), segment_size);
+        let result = libc::sendmsg(socket.as_raw_fd(), &msg, libc::MSG_DONTWAIT);
+        if result < 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(result as usize)
+        }
+    }
+}
