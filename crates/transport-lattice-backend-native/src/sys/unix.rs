@@ -201,9 +201,8 @@ pub(crate) fn recv_stream(
     loop {
         // SAFETY: the live nonblocking socket writes at most capacity bytes
         // into exclusive storage; no initialized Rust slice is constructed.
-        let result = unsafe {
-            libc::recv(socket.as_raw_fd(), buffer.as_mut_ptr().cast(), capacity, 0)
-        };
+        let result =
+            unsafe { libc::recv(socket.as_raw_fd(), buffer.as_mut_ptr().cast(), capacity, 0) };
         if result >= 0 {
             let count = result as usize;
             if count > capacity {

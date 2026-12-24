@@ -157,6 +157,13 @@ fn recv_batch(
         return Err(io::ErrorKind::InvalidData.into());
     }
     for (slot, message) in slots.iter_mut().zip(&messages).take(received as usize) {
+        #[cfg(test)]
+        eprintln!(
+            "recvmsg_x: capacity={}, data_len={}, flags={:#x}",
+            slot.buffer.len(),
+            message.data_len,
+            message.flags
+        );
         slot.len = message.data_len.min(slot.buffer.len());
         // Darwin MSG_TRUNC is 0x10.
         slot.truncated = message.flags & 0x10 != 0 || message.data_len > slot.buffer.len();
@@ -234,4 +241,14 @@ impl transport_lattice_backend_native::acceleration::UdpAcceleration for DarwinU
     ) -> std::io::Result<usize> {
         recv_batch(socket, slots)
     }
+}
+
+#[test]
+fn darwin_driver_does_not_advertise_unvalidated_operations() {
+    use transport_lattice_backend_native::acceleration::UdpAcceleration;
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    assert_eq!(
+        DarwinUdpAcceleration::capabilities(&socket),
+        UdpCapabilities::empty()
+    );
 }
