@@ -118,7 +118,7 @@ fn extended_send_preserves_datagrams() -> std::io::Result<()> {
     Ok(())
 }
 
-use transport_lattice_platform::acceleration::ReceiveSlot;
+use transport_lattice_platform::acceleration::{ReceiveSlot, UdpCapabilities};
 
 fn recv_batch(
     socket: &std::net::UdpSocket,
@@ -211,4 +211,27 @@ fn extended_receive_preserves_boundaries() -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Darwin-specific native UDP acceleration driver.
+pub struct DarwinUdpAcceleration;
+
+impl transport_lattice_backend_native::acceleration::UdpAcceleration for DarwinUdpAcceleration {
+    type CoalescedState = ();
+
+    fn capabilities(_socket: &std::net::UdpSocket) -> UdpCapabilities {
+        // Keep private ABI operations disabled until native validation passes.
+        UdpCapabilities::empty()
+    }
+
+    fn send_batch(socket: &std::net::UdpSocket, packets: &[&[u8]]) -> std::io::Result<usize> {
+        send_batch(socket, packets)
+    }
+
+    fn recv_batch(
+        socket: &std::net::UdpSocket,
+        slots: &mut [ReceiveSlot<'_>],
+    ) -> std::io::Result<usize> {
+        recv_batch(socket, slots)
+    }
 }
