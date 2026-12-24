@@ -263,3 +263,38 @@ fn tcp_round_trip_between_two_native_workers() {
     assert_ne!(server_or_client, other);
     owner.shutdown().unwrap();
 }
+
+#[test]
+fn unsupported_acceleration_never_reports_success() {
+    use transport_lattice_platform::acceleration::{
+        AcceleratedUdpSend, CapabilityProvider, EnableCoalescedReceive, UdpCapabilities,
+    };
+
+    let reactor = Reactor::new().unwrap();
+    let provider = NativeProvider::<crate::acceleration::NoUdpAcceleration>::new(reactor.clone());
+    reactor
+        .block_on_until(Instant::now() + Duration::from_secs(5), async {
+            let local = "127.0.0.1:0".parse().unwrap();
+            let receiver = UdpBind::bind(&provider, local).await.unwrap();
+            let sender = UdpConnect::connect(&provider, local, receiver.local_addr().unwrap())
+                .await
+                .unwrap();
+            assert_eq!(sender.capabilities(), UdpCapabilities::empty());
+            assert_eq!(
+                sender.send_batch(&[]).await.unwrap_err().kind(),
+                std::io::ErrorKind::Unsupported
+            );
+            assert_eq!(
+                sender.send_segmented(b"", 0).await.unwrap_err().kind(),
+                std::io::ErrorKind::Unsupported
+            );
+            sender.send(b"ordinary").await.unwrap();
+            let mut buffer = [0; 8];
+            let received = receiver.recv_from(&mut buffer).await.unwrap();
+            assert_eq!(&buffer[..received.len], b"ordinary");
+            assert!(
+                matches!(sender.into_coalesced(), Err(error) if error.kind() == std::io::ErrorKind::Unsupported)
+            );
+        })
+        .unwrap();
+}

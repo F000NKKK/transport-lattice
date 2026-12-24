@@ -126,6 +126,9 @@ impl<D: UdpAcceleration> ConnectedUdpSocket<D> {
     /// Unsupported requests return the native error without a silent fallback.
     /// This operation does not guarantee hardware execution.
     async fn send_segmented_native(&self, data: &[u8], segment_size: u16) -> io::Result<()> {
+        if !self.supports(UdpCapabilities::SEGMENTED_SEND) {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
         if segment_size == 0 || data.is_empty() || data.len() > usize::from(u16::MAX) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -147,6 +150,9 @@ pub struct CoalescedUdpSocket<D = NoUdpAcceleration>(ConnectedUdpSocket<D>);
 impl<D: UdpAcceleration> ConnectedUdpSocket<D> {
     /// Consumes the ordinary socket and enables native coalescing.
     fn enable_coalesced_native(self) -> io::Result<CoalescedUdpSocket<D>> {
+        if !self.supports(UdpCapabilities::COALESCED_RECEIVE) {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
         D::enable_coalescing(self.0.get_ref())?;
         Ok(CoalescedUdpSocket(self))
     }
@@ -193,9 +199,12 @@ impl<D: UdpAcceleration> ConnectedUdpSocket<D> {
     /// Sends a prefix of independent datagrams through the backend.
     ///
     /// Returns the number accepted by the kernel; callers must retry only
-    /// the remaining suffix. Empty datagrams are supported. At most 64
-    /// datagrams are submitted per call, without heap allocation.
+    /// the remaining suffix. Empty datagrams are supported. The backend
+    /// determines the maximum number submitted per call.
     async fn send_batch_native(&self, packets: &[&[u8]]) -> io::Result<usize> {
+        if !self.supports(UdpCapabilities::BATCH_SEND) {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
         if packets.is_empty() {
             return Ok(0);
         }
