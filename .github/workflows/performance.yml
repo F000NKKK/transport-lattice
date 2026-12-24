@@ -207,6 +207,19 @@ jobs:
           cargo test --release --target "$host" -p "$backend" --no-run --message-format=json > codegen/test-build.jsonl
           python -c 'import json,sys; [print(x["executable"]) for line in sys.stdin if (x:=json.loads(line)).get("reason")=="compiler-artifact" and x.get("executable")]' < codegen/test-build.jsonl > codegen/executables.txt
           while IFS= read -r executable; do
+            executable=${executable% --disassemble --demangle "$executable" > "codegen/$(basename "$executable").linked.disasm.txt"
+          done < codegen/executables.txt
+          test -n "$(find codegen -name '*.s' -print -quit)"
+          test -n "$(find codegen -name '*.linked.disasm.txt' -print -quit)"
+          test -n "$(find codegen -name '*.disasm.txt' -print -quit)"
+          grep -Ein '\b(stp|stnp|ldp|ldnp|prfm|movnt[a-z]*|vmovnt[a-z]*|sfence)\b' codegen/*.disasm.txt > codegen/cache-instructions.txt || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: codegen-${{ matrix.os }}
+          path: codegen/
+\r'}
+            if [[ "$RUNNER_OS" == Windows ]]; then executable=$(cygpath -u "$executable"); fi
             "$objdump" --disassemble --demangle "$executable" > "codegen/$(basename "$executable").linked.disasm.txt"
           done < codegen/executables.txt
           test -n "$(find codegen -name '*.s' -print -quit)"
