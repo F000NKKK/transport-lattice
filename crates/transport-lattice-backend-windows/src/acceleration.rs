@@ -105,11 +105,7 @@ unsafe extern "system" {
 pub struct WindowsUdpAcceleration;
 
 impl transport_lattice_backend_native::acceleration::UdpAcceleration for WindowsUdpAcceleration {
-    fn send_segmented(
-        socket: &UdpSocket,
-        payload: &[u8],
-        segment_size: u16,
-    ) -> io::Result<usize> {
+    fn send_segmented(socket: &UdpSocket, payload: &[u8], segment_size: u16) -> io::Result<usize> {
         let mut buffer = WsaBuf {
             len: u32::try_from(payload.len()).map_err(|_| io::ErrorKind::InvalidInput)?,
             buf: payload.as_ptr().cast_mut(),
