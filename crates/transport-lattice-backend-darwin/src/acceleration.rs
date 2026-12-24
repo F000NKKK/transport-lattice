@@ -190,7 +190,14 @@ fn recv_batch(
     if received as usize > count {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    for (slot, message) in slots.iter_mut().zip(&messages).take(received as usize) {
+    let completed = &messages[..received as usize];
+    if completed
+        .iter()
+        .any(|message| message.data_len > MAX_DATAGRAM || message.flags & 0x10 != 0)
+    {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    for (slot, message) in slots.iter_mut().zip(completed) {
         #[cfg(test)]
         eprintln!(
             "recvmsg_x: capacity={}, data_len={}, flags={:#x}",
@@ -198,9 +205,6 @@ fn recv_batch(
             message.data_len,
             message.flags
         );
-        if message.data_len > 65536 || message.flags & 0x10 != 0 {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
         slot.len = message.data_len.min(slot.buffer.len());
         slot.truncated = message.data_len > slot.buffer.len();
     }
