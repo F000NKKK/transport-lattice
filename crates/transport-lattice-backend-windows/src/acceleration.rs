@@ -157,3 +157,38 @@ impl transport_lattice_backend_native::acceleration::UdpAcceleration for Windows
         reset_option(socket, UDP_RECV_MAX_COALESCED_SIZE)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    use transport_lattice_backend_native::acceleration::UdpAcceleration;
+
+    #[test]
+    fn segmented_send_preserves_datagram_boundaries() -> io::Result<()> {
+        for address in ["127.0.0.1:0", "[::1]:0"] {
+            let receiver = UdpSocket::bind(address)?;
+            receiver.set_read_timeout(Some(Duration::from_secs(2)))?;
+            let sender = UdpSocket::bind(address)?;
+            sender.connect(receiver.local_addr()?)?;
+            let payload = [42u8; 257];
+            match WindowsUdpAcceleration::send_segmented(&sender, &payload, 128) {
+                Ok(sent) => assert_eq!(sent, payload.len()),
+                Err(error) if matches!(error.raw_os_error(), Some(10042 | 10045)) => {
+                    eprintln!("UDP segmentation unsupported on {address}: {error}");
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
+            let mut buffer = [0u8; 512];
+            for expected in [128, 128, 1] {
+                let received = receiver.recv(&mut buffer)?;
+                assert_eq!(received, expected);
+                assert_eq!(&buffer[..received], &payload[..expected]);
+            }
+            sender.send(&payload)?;
+            assert_eq!(receiver.recv(&mut buffer)?, payload.len());
+        }
+        Ok(())
+    }
+}
