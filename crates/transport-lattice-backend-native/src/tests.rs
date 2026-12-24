@@ -298,3 +298,49 @@ fn unsupported_acceleration_never_reports_success() {
         })
         .unwrap();
 }
+
+#[test]
+fn tcp_read_append_preserves_buffer_on_cancellation_and_eof() {
+    use std::{
+        future::Future,
+        io,
+        task::{Context, Poll, Waker},
+    };
+
+    let reactor = Reactor::new().unwrap();
+    let provider = NativeProvider::<crate::acceleration::NoUdpAcceleration>::new(reactor.clone());
+    reactor
+        .block_on_until(Instant::now() + Duration::from_secs(5), async {
+            let listener = TcpBind::bind(&provider, "127.0.0.1:0".parse().unwrap())
+                .await
+                .unwrap();
+            let client = TcpConnector::connect(&provider, listener.local_addr().unwrap())
+                .await
+                .unwrap();
+            let (mut reader, _) = listener.accept().await.unwrap().split();
+            let (_, mut writer) = client.split();
+            let mut bytes = Vec::with_capacity(16);
+            bytes.push(42);
+            let pointer = bytes.as_ptr();
+            {
+                let mut pending = std::pin::pin!(reader.read_append(&mut bytes));
+                let mut context = Context::from_waker(Waker::noop());
+                assert!(matches!(pending.as_mut().poll(&mut context), Poll::Pending));
+            }
+            assert_eq!(bytes, [42]);
+            write_all(&mut writer, b"abc").await.unwrap();
+            while bytes.len() < 4 {
+                assert_ne!(reader.read_append(&mut bytes).await.unwrap(), 0);
+            }
+            drop(writer);
+            assert_eq!(reader.read_append(&mut bytes).await.unwrap(), 0);
+            assert_eq!(bytes, [42, b'a', b'b', b'c']);
+            assert_eq!(bytes.as_ptr(), pointer);
+            let mut full = Vec::new();
+            assert_eq!(
+                reader.read_append(&mut full).await.unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+        })
+        .unwrap();
+}
