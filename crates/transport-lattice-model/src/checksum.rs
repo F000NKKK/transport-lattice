@@ -71,9 +71,16 @@ pub fn checksum_segments_with_zeroed_field<'a>(
         if position < end && next > offset {
             let start = offset.saturating_sub(position);
             let stop = (end - position).min(segment.len());
-            state.update(&segment[..start]);
-            state.update(&[0; 2][..stop - start]);
-            state.update(&segment[stop..]);
+            // The common transmit path already contains a zero checksum field.
+            // Keep the entire segment intact so the canonical SIMD kernel can
+            // process it without extra accumulator calls or shortened spans.
+            if segment[start..stop].iter().all(|&byte| byte == 0) {
+                state.update(segment);
+            } else {
+                state.update(&segment[..start]);
+                state.update(&[0; 2][..stop - start]);
+                state.update(&segment[stop..]);
+            }
         } else {
             state.update(segment);
         }
@@ -85,6 +92,28 @@ pub fn checksum_segments_with_zeroed_field<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zeroed_field_fast_path_matches_large_odd_and_even_segments() {
+        for length in [64usize, 65, 256, 257, 1500, 1501, 9000] {
+            for offset in [6usize, 16, 17] {
+                let mut bytes = vec![0x5a; length];
+                bytes[offset..offset + 2].fill(0);
+                let expected = checksum(&bytes, 12345);
+                for split in [0, offset, offset + 1, offset + 2, length / 2, length] {
+                    assert_eq!(
+                        checksum_segments_with_zeroed_field(
+                            12345,
+                            length,
+                            offset,
+                            [&bytes[..split], &[], &bytes[split..]],
+                        ),
+                        Some(expected)
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn zeroed_field_matches_contiguous_at_every_boundary() {

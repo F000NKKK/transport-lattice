@@ -60,6 +60,7 @@ fn main() {
             println!("tcp,{size},{offset},lattice,{:.3}", measure(lattice));
             println!("tcp,{size},{offset},smoltcp,{:.3}", measure(smol));
             compare_ipv6(size, offset, &mut storage[offset..]);
+            compare_scatter(size, offset, &mut storage[offset..]);
         }
     }
 }
@@ -103,4 +104,37 @@ fn compare_ipv6(size: usize, offset: usize, bytes: &mut [u8]) {
     assert!(lattice() && smol());
     println!("udp6,{size},{offset},lattice,{:.3}", measure(lattice));
     println!("udp6,{size},{offset},smoltcp,{:.3}", measure(smol));
+}
+
+fn compare_scatter(size: usize, offset: usize, bytes: &mut [u8]) {
+    let src = Ipv4Address::new(192, 0, 2, 1);
+    let dst = Ipv4Address::new(198, 51, 100, 2);
+    for protocol in ["udp", "tcp"] {
+        let (header, field) = if protocol == "udp" {
+            bytes[4..6].copy_from_slice(&(size as u16).to_be_bytes());
+            (8, 6)
+        } else {
+            bytes[12] = 0x50;
+            (20, 16)
+        };
+        bytes[field..field + 2].fill(0);
+        let seed = pseudo_seed(if protocol == "udp" { 17 } else { 6 }, size);
+        let expected = checksum(bytes, seed);
+        let expected = if protocol == "udp" && expected == 0 { u16::MAX } else { expected };
+        for split in [header, header + 1, size] {
+            let bytes: &[u8] = bytes;
+            let operation = || {
+                let bytes = black_box(bytes);
+                let segments = [&bytes[..split], &bytes[split..]];
+                let result = if protocol == "udp" {
+                    transport_lattice_udp::checksum_ipv4_segments(src, dst, size, segments)
+                } else {
+                    transport_lattice_tcp::checksum_ipv4_segments(src, dst, size, segments)
+                };
+                result == Some(expected)
+            };
+            assert!(operation());
+            println!("{protocol}-scatter-{split},{size},{offset},lattice,{:.3}", measure(operation));
+        }
+    }
 }
