@@ -136,7 +136,7 @@ impl ConnectedUdpSocket {
 }
 
 #[cfg(target_os = "linux")]
-fn send_segmented_linux(
+pub(crate) fn send_segmented_linux(
     socket: &StdUdpSocket,
     data: &[u8],
     segment_size: u16,

@@ -298,3 +298,58 @@ fn udp_segmentation_preserves_datagrams_and_short_tail() {
         })
         .unwrap();
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn udp_gro_preserves_gso_payload_and_ordinary_datagrams() {
+    let reactor = Reactor::new().unwrap();
+    let provider = NativeProvider::new(reactor.clone());
+    reactor
+        .block_on_until(Instant::now() + Duration::from_secs(5), async {
+            for local in ["127.0.0.1:0", "[::1]:0"] {
+                let local = local.parse().unwrap();
+                let sender = UdpBind::bind(&provider, local).await.unwrap();
+                let receiver = UdpConnect::connect(&provider, local, sender.local_addr().unwrap())
+                    .await
+                    .unwrap()
+                    .into_gro()
+                    .unwrap();
+                sender.send_to(b"ordinary", receiver.local_addr().unwrap()).await.unwrap();
+                let mut buffer = [0u8; 8192];
+                let received = receiver.recv_coalesced(&mut buffer).await.unwrap();
+                assert_eq!(received.segment_size, None);
+                assert_eq!(&buffer[..received.len], b"ordinary");
+                // Use a connected pair with fixed source and destination ports.
+                let first = std::net::UdpSocket::bind(local).unwrap();
+                let receiver = UdpConnect::connect(&provider, local, first.local_addr().unwrap())
+                    .await
+                    .unwrap()
+                    .into_gro()
+                    .unwrap();
+                first.connect(receiver.local_addr().unwrap()).unwrap();
+                let payload: Vec<u8> = (0..3073).map(|i| (i % 251) as u8).collect();
+                super::udp::send_segmented_linux(&first, &payload, 1024).unwrap();
+                let mut position = 0;
+                let mut datagrams = 0;
+                while position < payload.len() {
+                    let received = receiver.recv_coalesced(&mut buffer).await.unwrap();
+                    assert!(received.len > 0);
+                    let size = received.segment_size.unwrap_or(received.len);
+                    for packet in buffer[..received.len].chunks(size) {
+                        let end = position + packet.len();
+                        assert_eq!(packet, &payload[position..end]);
+                        assert_eq!(packet.len(), (payload.len() - position).min(1024));
+                        position = end;
+                        datagrams += 1;
+                    }
+                }
+                assert_eq!(datagrams, 4);
+                first.send(b"oversized").unwrap();
+                assert_eq!(
+                    receiver.recv_coalesced(&mut buffer[..2]).await.unwrap_err().kind(),
+                    std::io::ErrorKind::InvalidData
+                );
+            }
+        })
+        .unwrap();
+}

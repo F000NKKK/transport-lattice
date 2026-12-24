@@ -50,7 +50,9 @@ jobs:
           uname -a
           lscpu
       - name: Verify UDP segmentation
-        run: cargo test -p transport-lattice-backend-native udp_segmentation_preserves_datagrams_and_short_tail
+        run: |
+          cargo test -p transport-lattice-backend-native udp_segmentation_preserves_datagrams_and_short_tail
+          cargo test -p transport-lattice-backend-native udp_gro_preserves_gso_payload_and_ordinary_datagrams
       - name: Compare ordinary UDP and GSO loopback
         run: |
           set -o pipefail
