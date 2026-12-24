@@ -57,7 +57,11 @@ impl transport_lattice_platform::UdpSocket for UdpSocket {
 }
 
 /// Connected native UDP socket. The kernel filters incoming peers.
-pub struct ConnectedUdpSocket<D = NoUdpAcceleration>(Registered<StdUdpSocket>, PhantomData<D>);
+pub struct ConnectedUdpSocket<D = NoUdpAcceleration>(
+    Registered<StdUdpSocket>,
+    PhantomData<D>,
+    UdpCapabilities,
+);
 
 impl<D: UdpAcceleration> UdpConnect for NativeProvider<D> {
     type Socket = ConnectedUdpSocket<D>;
@@ -66,9 +70,11 @@ impl<D: UdpAcceleration> UdpConnect for NativeProvider<D> {
         let socket = StdUdpSocket::bind(local)?;
         socket.set_nonblocking(true)?;
         socket.connect(remote)?;
+        let capabilities = D::capabilities(&socket);
         Ok(ConnectedUdpSocket(
             self.reactor.register(socket)?,
             PhantomData,
+            capabilities,
         ))
     }
 }
@@ -188,9 +194,11 @@ impl<D: UdpAcceleration> NativeProvider<D> {
     pub fn adopt_connected_udp(&self, socket: StdUdpSocket) -> io::Result<ConnectedUdpSocket<D>> {
         socket.peer_addr()?;
         socket.set_nonblocking(true)?;
+        let capabilities = D::capabilities(&socket);
         Ok(ConnectedUdpSocket(
             self.reactor.register(socket)?,
             PhantomData,
+            capabilities,
         ))
     }
 }
@@ -223,7 +231,7 @@ impl<D: UdpAcceleration> CapabilityProvider for ConnectedUdpSocket<D> {
     type Set = UdpCapabilities;
 
     fn capabilities(&self) -> Self::Set {
-        D::capabilities(self.0.get_ref())
+        self.2
     }
 }
 
@@ -248,5 +256,22 @@ impl<D: UdpAcceleration> EnableCoalescedReceive for ConnectedUdpSocket<D> {
 impl<D: UdpAcceleration> CoalescedUdpReceive for CoalescedUdpSocket<D> {
     async fn recv_coalesced(&self, buffer: &mut [u8]) -> io::Result<CoalescedDatagrams> {
         self.receive_native(buffer).await
+    }
+}
+
+impl<D: UdpAcceleration> transport_lattice_platform::acceleration::AcceleratedUdpReceive
+    for ConnectedUdpSocket<D>
+{
+    async fn recv_batch<'a>(
+        &'a self,
+        slots: &'a mut [transport_lattice_platform::acceleration::ReceiveSlot<'_>],
+    ) -> io::Result<usize> {
+        if !self.supports(UdpCapabilities::BATCH_RECEIVE) {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        if slots.is_empty() {
+            return Ok(0);
+        }
+        self.0.read_with(|socket| D::recv_batch(socket, slots)).await
     }
 }

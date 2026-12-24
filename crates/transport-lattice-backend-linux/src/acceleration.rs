@@ -158,7 +158,7 @@ impl transport_lattice_backend_native::acceleration::UdpAcceleration for LinuxUd
         socket: &StdUdpSocket,
     ) -> transport_lattice_platform::acceleration::UdpCapabilities {
         use transport_lattice_platform::acceleration::UdpCapabilities;
-        let mut capabilities = UdpCapabilities::BATCH_SEND;
+        let mut capabilities = UdpCapabilities::BATCH_SEND | UdpCapabilities::BATCH_RECEIVE;
         if udp_option_supported(socket, 103) {
             capabilities = capabilities | UdpCapabilities::SEGMENTED_SEND;
         }
@@ -178,6 +178,45 @@ impl transport_lattice_backend_native::acceleration::UdpAcceleration for LinuxUd
 
     fn send_batch(socket: &StdUdpSocket, packets: &[&[u8]]) -> io::Result<usize> {
         send_batch_linux(socket, packets)
+    }
+
+    fn recv_batch(
+        socket: &StdUdpSocket,
+        slots: &mut [transport_lattice_platform::acceleration::ReceiveSlot<'_>],
+    ) -> io::Result<usize> {
+        use std::{mem, os::fd::AsRawFd};
+        const LIMIT: usize = 64;
+        let count = slots.len().min(LIMIT);
+        if count == 0 {
+            return Ok(0);
+        }
+        // SAFETY: zero initializes unused C message fields. Each iovec
+        // borrows a distinct caller-owned buffer for the syscall duration.
+        unsafe {
+            let mut vectors: [libc::iovec; LIMIT] = mem::zeroed();
+            let mut messages: [libc::mmsghdr; LIMIT] = mem::zeroed();
+            for (index, slot) in slots[..count].iter_mut().enumerate() {
+                vectors[index].iov_base = slot.buffer.as_mut_ptr().cast();
+                vectors[index].iov_len = slot.buffer.len();
+                messages[index].msg_hdr.msg_iov = &mut vectors[index];
+                messages[index].msg_hdr.msg_iovlen = 1;
+            }
+            let received = libc::recvmmsg(
+                socket.as_raw_fd(),
+                messages.as_mut_ptr(),
+                count as libc::c_uint,
+                libc::MSG_DONTWAIT,
+                std::ptr::null_mut(),
+            );
+            if received < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            for (slot, message) in slots.iter_mut().zip(&messages).take(received as usize) {
+                slot.len = (message.msg_len as usize).min(slot.buffer.len());
+                slot.truncated = message.msg_hdr.msg_flags & libc::MSG_TRUNC != 0;
+            }
+            Ok(received as usize)
+        }
     }
 
     fn enable_coalescing(socket: &StdUdpSocket) -> io::Result<()> {

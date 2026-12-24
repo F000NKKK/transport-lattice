@@ -112,3 +112,25 @@ mod tests {
         );
     }
 }
+
+/// Caller-owned storage and result metadata for one batch receive slot.
+pub struct ReceiveSlot<'a> {
+    /// Writable payload storage.
+    pub buffer: &'a mut [u8],
+    /// Number of bytes copied into the buffer.
+    pub len: usize,
+    /// Whether the original datagram exceeded the buffer capacity.
+    pub truncated: bool,
+}
+
+/// Native batch reception on a connected UDP socket.
+pub trait AcceleratedUdpReceive: CapabilityProvider<Set = UdpCapabilities> + Send + Sync {
+    /// Receives a prefix of slots, preserving individual datagram boundaries.
+    /// Only the returned prefix contains new result metadata.
+    fn recv_batch<'a>(
+        &'a self,
+        _slots: &'a mut [ReceiveSlot<'_>],
+    ) -> impl Future<Output = io::Result<usize>> + Send + 'a {
+        async { Err(io::ErrorKind::Unsupported.into()) }
+    }
+}

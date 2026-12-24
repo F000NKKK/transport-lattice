@@ -29,6 +29,14 @@ pub trait UdpAcceleration: Send + Sync + 'static {
         Err(io::ErrorKind::Unsupported.into())
     }
 
+    /// Receives a prefix of independent datagrams.
+    fn recv_batch(
+        _socket: &UdpSocket,
+        _slots: &mut [transport_lattice_platform::acceleration::ReceiveSlot<'_>],
+    ) -> io::Result<usize> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
     /// Enables coalesced receive before the socket is exposed in coalesced receive mode.
     fn enable_coalescing(_socket: &UdpSocket) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
