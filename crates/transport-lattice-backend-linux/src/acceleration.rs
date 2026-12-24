@@ -86,8 +86,19 @@ pub(super) fn recv_gro_linux(
 }
 
 pub(super) fn send_batch_linux(socket: &StdUdpSocket, packets: &[&[u8]]) -> io::Result<usize> {
+    match packets.len() {
+        0 => Ok(0),
+        1..=8 => send_batch_sized::<8>(socket, packets),
+        9..=32 => send_batch_sized::<32>(socket, packets),
+        _ => send_batch_sized::<64>(socket, packets),
+    }
+}
+
+fn send_batch_sized<const LIMIT: usize>(
+    socket: &StdUdpSocket,
+    packets: &[&[u8]],
+) -> io::Result<usize> {
     use std::{mem, os::fd::AsRawFd};
-    const LIMIT: usize = 64;
     let count = packets.len().min(LIMIT);
     // SAFETY: zero initializes unused C message fields. Each iovec points
     // into an immutable caller buffer, and sendmmsg reads only these bytes.
@@ -184,38 +195,11 @@ impl transport_lattice_backend_native::acceleration::UdpAcceleration for LinuxUd
         socket: &StdUdpSocket,
         slots: &mut [transport_lattice_platform::acceleration::ReceiveSlot<'_>],
     ) -> io::Result<usize> {
-        use std::{mem, os::fd::AsRawFd};
-        const LIMIT: usize = 64;
-        let count = slots.len().min(LIMIT);
-        if count == 0 {
-            return Ok(0);
-        }
-        // SAFETY: zero initializes unused C message fields. Each iovec
-        // borrows a distinct caller-owned buffer for the syscall duration.
-        unsafe {
-            let mut vectors: [libc::iovec; LIMIT] = mem::zeroed();
-            let mut messages: [libc::mmsghdr; LIMIT] = mem::zeroed();
-            for (index, slot) in slots[..count].iter_mut().enumerate() {
-                vectors[index].iov_base = slot.buffer.as_mut_ptr().cast();
-                vectors[index].iov_len = slot.buffer.len();
-                messages[index].msg_hdr.msg_iov = &mut vectors[index];
-                messages[index].msg_hdr.msg_iovlen = 1;
-            }
-            let received = libc::recvmmsg(
-                socket.as_raw_fd(),
-                messages.as_mut_ptr(),
-                count as libc::c_uint,
-                libc::MSG_DONTWAIT,
-                std::ptr::null_mut(),
-            );
-            if received < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            for (slot, message) in slots.iter_mut().zip(&messages).take(received as usize) {
-                slot.len = (message.msg_len as usize).min(slot.buffer.len());
-                slot.truncated = message.msg_hdr.msg_flags & libc::MSG_TRUNC != 0;
-            }
-            Ok(received as usize)
+        match slots.len() {
+            0 => Ok(0),
+            1..=8 => recv_batch_sized::<8>(socket, slots),
+            9..=32 => recv_batch_sized::<32>(socket, slots),
+            _ => recv_batch_sized::<64>(socket, slots),
         }
     }
 
@@ -225,5 +209,43 @@ impl transport_lattice_backend_native::acceleration::UdpAcceleration for LinuxUd
 
     fn recv_coalesced(socket: &StdUdpSocket, buffer: &mut [u8]) -> io::Result<CoalescedDatagrams> {
         recv_gro_linux(socket, buffer)
+    }
+}
+
+fn recv_batch_sized<const LIMIT: usize>(
+    socket: &StdUdpSocket,
+    slots: &mut [transport_lattice_platform::acceleration::ReceiveSlot<'_>],
+) -> io::Result<usize> {
+    use std::{mem, os::fd::AsRawFd};
+    let count = slots.len().min(LIMIT);
+    if count == 0 {
+        return Ok(0);
+    }
+    // SAFETY: zero initializes unused C message fields. Each iovec
+    // borrows a distinct caller-owned buffer for the syscall duration.
+    unsafe {
+        let mut vectors: [libc::iovec; LIMIT] = mem::zeroed();
+        let mut messages: [libc::mmsghdr; LIMIT] = mem::zeroed();
+        for (index, slot) in slots[..count].iter_mut().enumerate() {
+            vectors[index].iov_base = slot.buffer.as_mut_ptr().cast();
+            vectors[index].iov_len = slot.buffer.len();
+            messages[index].msg_hdr.msg_iov = &mut vectors[index];
+            messages[index].msg_hdr.msg_iovlen = 1;
+        }
+        let received = libc::recvmmsg(
+            socket.as_raw_fd(),
+            messages.as_mut_ptr(),
+            count as libc::c_uint,
+            libc::MSG_DONTWAIT,
+            std::ptr::null_mut(),
+        );
+        if received < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        for (slot, message) in slots.iter_mut().zip(&messages).take(received as usize) {
+            slot.len = (message.msg_len as usize).min(slot.buffer.len());
+            slot.truncated = message.msg_hdr.msg_flags & libc::MSG_TRUNC != 0;
+        }
+        Ok(received as usize)
     }
 }
