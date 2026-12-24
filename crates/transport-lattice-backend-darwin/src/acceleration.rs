@@ -118,11 +118,7 @@ fn extended_send_preserves_datagrams() -> std::io::Result<()> {
     Ok(())
 }
 
-struct ReceiveSlot<'a> {
-    buffer: &'a mut [u8],
-    len: usize,
-    truncated: bool,
-}
+use transport_lattice_platform::acceleration::ReceiveSlot;
 
 fn recv_batch(
     socket: &std::net::UdpSocket,
