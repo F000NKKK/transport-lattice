@@ -524,6 +524,8 @@ pub struct DarwinUdpAcceleration;
 impl transport_lattice_backend_native::acceleration::UdpAcceleration for DarwinUdpAcceleration {
     type CoalescedState = ();
 
+    const BATCH_RECEIVE_PADDING: usize = 1;
+
     fn capabilities(_socket: &std::net::UdpSocket) -> UdpCapabilities {
         // Receive remains disabled: truncation semantics are not yet validated.
         if batch_symbols().0.is_some() {

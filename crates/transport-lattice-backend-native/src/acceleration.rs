@@ -16,6 +16,10 @@ pub trait UdpAcceleration: Send + Sync + 'static {
         UdpCapabilities::empty()
     }
 
+    /// Extra writable bytes required after the logical capacity of an owned
+    /// batch receive buffer. Borrowed slices retain their original contract.
+    const BATCH_RECEIVE_PADDING: usize = 0;
+
     /// Prepares an adopted socket for ordinary datagram semantics.
     ///
     /// Backends must reject or disable incompatible socket-wide offload
