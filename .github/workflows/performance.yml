@@ -162,3 +162,40 @@ jobs:
           path: |
             tcp-receive.csv
             tcp-receive.log
+  codegen:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100"
+          components: llvm-tools-preview
+      - name: Emit optimized machine code and assembly
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p codegen
+          host=$(rustc -vV | sed -n 's/^host: //p')
+          llvm="$(rustc --print sysroot)/lib/rustlib/$host/bin"
+          objdump="$llvm/llvm-objdump"
+          if [[ "$RUNNER_OS" == Windows ]]; then objdump="$objdump.exe"; fi
+          rustc -vV > codegen/compiler.txt
+          for crate in transport-lattice-tcp transport-lattice-udp transport-lattice-backend-native; do
+            cargo rustc --release -p "$crate" --lib -- --emit=asm,obj
+          done
+          find target/release/deps -type f -name 'transport_lattice_*.s' -exec cp {} codegen/ \;
+          while IFS= read -r -d '' object; do
+            "$objdump" --disassemble --demangle "$object" > "codegen/$(basename "$object").disasm.txt"
+          done < <(find target/release/deps -type f -name 'transport_lattice_*.o' -print0)
+          test -n "$(find codegen -name '*.disasm.txt' -print -quit)"
+          grep -Ein '\b(stp|stnp|ldp|ldnp|prfm|movnt[a-z]*|vmovnt[a-z]*|sfence)\b' codegen/*.disasm.txt > codegen/cache-instructions.txt || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: codegen-${{ matrix.os }}
+          path: codegen/
