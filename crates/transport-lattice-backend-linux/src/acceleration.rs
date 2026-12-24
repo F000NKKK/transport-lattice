@@ -195,10 +195,10 @@ impl transport_lattice_backend_native::acceleration::UdpAcceleration for LinuxUd
         use transport_lattice_platform::acceleration::UdpCapabilities;
         let mut capabilities = UdpCapabilities::BATCH_SEND | UdpCapabilities::BATCH_RECEIVE;
         if udp_option_supported(socket, 103) {
-            capabilities = capabilities | UdpCapabilities::SEGMENTED_SEND;
+            capabilities |= UdpCapabilities::SEGMENTED_SEND;
         }
         if udp_option_supported(socket, 104) {
-            capabilities = capabilities | UdpCapabilities::COALESCED_RECEIVE;
+            capabilities |= UdpCapabilities::COALESCED_RECEIVE;
         }
         capabilities
     }
