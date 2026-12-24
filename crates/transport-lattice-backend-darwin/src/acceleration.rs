@@ -268,6 +268,138 @@ fn extended_receive_preserves_boundaries() -> std::io::Result<()> {
     }
 }
 
+#[cfg(test)]
+fn recv_padded_batch(
+    socket: &std::net::UdpSocket,
+    slots: &mut [ReceiveSlot<'_>],
+) -> std::io::Result<usize> {
+    use std::{io, os::fd::AsRawFd};
+    let count = slots.len().min(32);
+    if count == 0 {
+        return Ok(0);
+    }
+    let receive = batch_symbols().1.ok_or(io::ErrorKind::Unsupported)?;
+    if slots[..count].iter().any(|slot| slot.buffer.is_empty()) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    // SAFETY: zero is valid for these C descriptors.
+    let mut vectors: [IoVec; 32] = unsafe { std::mem::zeroed() };
+    let mut messages: [Message; 32] = unsafe { std::mem::zeroed() };
+    for (index, slot) in slots[..count].iter_mut().enumerate() {
+        vectors[index].base = slot.buffer.as_mut_ptr().cast();
+        vectors[index].len = slot.buffer.len();
+        messages[index].iov = (&raw mut vectors[index]).cast();
+        messages[index].iov_len = 1;
+    }
+    // SAFETY: descriptors refer to distinct writable buffers for the call.
+    // Darwin MSG_DONTWAIT is 0x80.
+    let received = unsafe {
+        receive(
+            socket.as_raw_fd(),
+            messages.as_mut_ptr(),
+            count as u32,
+            0x80,
+        )
+    };
+    if received < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if received as usize > count {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let completed = &messages[..received as usize];
+    if completed
+        .iter()
+        .zip(slots.iter())
+        .any(|(message, slot)| message.data_len > slot.buffer.len())
+    {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    for (slot, message) in slots.iter_mut().zip(completed) {
+        #[cfg(test)]
+        eprintln!(
+            "recvmsg_x: capacity={}, data_len={}, flags={:#x}",
+            slot.buffer.len(),
+            message.data_len,
+            message.flags
+        );
+        let capacity = slot.buffer.len() - 1;
+        slot.len = message.data_len.min(capacity);
+        slot.truncated = message.data_len > capacity || message.flags & 0x10 != 0;
+    }
+    Ok(received as usize)
+}
+
+#[test]
+#[ignore = "extended receive truncation semantics under investigation"]
+fn extended_receive_padded_preserves_boundaries() -> std::io::Result<()> {
+    use std::{
+        io,
+        net::UdpSocket,
+        time::{Duration, Instant},
+    };
+    if batch_symbols().1.is_none() {
+        eprintln!("recvmsg_x unavailable");
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    let mut valid = true;
+    for address in ["127.0.0.1:0", "[::1]:0"] {
+        let receiver = UdpSocket::bind(address)?;
+        let sender = UdpSocket::bind(address)?;
+        sender.connect(receiver.local_addr()?)?;
+        receiver.set_nonblocking(true)?;
+        let large = vec![0x5a; 8192];
+        for packet in [b"abc".as_slice(), b"oversized", b"tail", b"", b"x", &large, b"next", b""] {
+            sender.send(packet)?;
+        }
+        let mut buffers = [[0u8; 5]; 8];
+        let mut slots = buffers.each_mut().map(|buffer| ReceiveSlot {
+            buffer,
+            len: usize::MAX,
+            truncated: false,
+        });
+        let mut zero_a = [0u8; 1];
+        let mut zero_b = [0u8; 1];
+        slots[4].buffer = &mut zero_a;
+        slots[7].buffer = &mut zero_b;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut offset = 0;
+
+        while offset < slots.len() {
+            match recv_padded_batch(&receiver, &mut slots[offset..]) {
+                Ok(count) => offset += count,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                Err(error) => return Err(error),
+            }
+            if Instant::now() >= deadline && offset < slots.len() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+        }
+        for (slot, (expected, truncated)) in slots.iter().zip([
+            (b"abc".as_slice(), false),
+            (b"over".as_slice(), true),
+            (b"tail".as_slice(), false),
+            (b"".as_slice(), false),
+            (b"".as_slice(), true),
+            (b"ZZZZ".as_slice(), true),
+            (b"next".as_slice(), false),
+            (b"".as_slice(), false),
+        ]) {
+            let payload_ok = &slot.buffer[..slot.len] == expected;
+            eprintln!(
+                "Rust family={address} len={} trunc={} expected_trunc={truncated} payload_ok={payload_ok}",
+                slot.len, slot.truncated
+            );
+            valid &= payload_ok && slot.truncated == truncated;
+        }
+    }
+    if valid {
+        Ok(())
+    } else {
+        Err(io::ErrorKind::InvalidData.into())
+    }
+}
+
 #[test]
 #[ignore = "extended receive semantics under investigation"]
 fn extended_receive_preserves_unfilled_slots() -> std::io::Result<()> {
