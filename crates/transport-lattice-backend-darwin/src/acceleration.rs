@@ -179,7 +179,10 @@ fn recv_batch(
     if completed
         .iter()
         .zip(slots.iter())
-        .any(|(message, slot)| message.data_len > slot.buffer.len().min(65536).saturating_add(1))
+        .any(|(message, slot)| {
+            let direct = slot.buffer.len().min(65536);
+            message.data_len > direct + usize::from(direct < 65536)
+        })
     {
         return Err(io::ErrorKind::InvalidData.into());
     }
@@ -624,6 +627,67 @@ fn udp_batch_benchmark() -> std::io::Result<()> {
                 }
             }
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn owned_receive_rejects_missing_padding_before_syscall() -> std::io::Result<()> {
+    use std::{io, net::UdpSocket};
+    if batch_symbols().1.is_none() {
+        return Ok(());
+    }
+    let receiver = UdpSocket::bind("127.0.0.1:0")?;
+    receiver.set_nonblocking(true)?;
+    let mut slots = [OwnedReceiveSlot::from_storage(vec![0; 4], 4)?];
+    let error = recv_padded_batch(&receiver, &mut slots).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(slots[0].len, 0);
+    assert!(!slots[0].truncated);
+    Ok(())
+}
+
+#[test]
+fn owned_receive_preserves_unfilled_slots() -> std::io::Result<()> {
+    use std::{
+        io,
+        net::UdpSocket,
+        time::{Duration, Instant},
+    };
+    if batch_symbols().1.is_none() {
+        return Ok(());
+    }
+    for address in ["127.0.0.1:0", "[::1]:0"] {
+        let receiver = UdpSocket::bind(address)?;
+        let sender = UdpSocket::bind(address)?;
+        sender.connect(receiver.local_addr()?)?;
+        receiver.set_nonblocking(true)?;
+        let mut slots = [
+            OwnedReceiveSlot::from_storage(vec![42; 5], 4)?,
+            OwnedReceiveSlot::from_storage(vec![42; 5], 4)?,
+        ];
+        slots[1].len = 4;
+        slots[1].truncated = true;
+        sender.send(b"abc")?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match recv_padded_batch(&receiver, &mut slots) {
+                Ok(1) => break,
+                Ok(_) => return Err(io::ErrorKind::InvalidData.into()),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    if Instant::now() >= deadline {
+                        return Err(io::ErrorKind::TimedOut.into());
+                    }
+                    std::thread::yield_now();
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        assert_eq!(slots[0].payload(), b"abc");
+        assert!(!slots[0].truncated);
+        assert_eq!(slots[1].payload(), &[42; 4]);
+        assert!(slots[1].truncated);
+        assert_eq!(slots[1].storage_mut(), &[42; 5]);
     }
     Ok(())
 }
