@@ -400,6 +400,56 @@ mod tests {
     }
 
     #[test]
+    fn native_coalesced_receive_preserves_payload() -> io::Result<()> {
+        for address in ["127.0.0.1:0", "[::1]:0"] {
+            let receiver = UdpSocket::bind(address)?;
+            let sender = UdpSocket::bind(address)?;
+            receiver.connect(sender.local_addr()?)?;
+            sender.connect(receiver.local_addr()?)?;
+            receiver.set_read_timeout(Some(Duration::from_secs(2)))?;
+            if !WindowsUdpAcceleration::capabilities(&receiver)
+                .contains(UdpCapabilities::COALESCED_RECEIVE)
+            {
+                eprintln!("URO unavailable on {address}");
+                continue;
+            }
+            let state = WindowsUdpAcceleration::enable_coalescing(&receiver)?;
+            let payload: Vec<u8> = (0..3073).map(|i| (i % 251) as u8).collect();
+            match WindowsUdpAcceleration::send_segmented(&sender, &payload, 1024) {
+                Ok(sent) => assert_eq!(sent, payload.len()),
+                Err(error) if matches!(error.raw_os_error(), Some(10042 | 10045)) => {
+                    // Explicit test-only ordinary send path.
+                    for chunk in payload.chunks(1024) {
+                        assert_eq!(sender.send(chunk)?, chunk.len());
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+            let mut buffer = [0u8; 4096];
+            let mut offset = 0;
+            let mut count = 0;
+            while offset < payload.len() {
+                let received =
+                    WindowsUdpAcceleration::recv_coalesced(&receiver, &state, &mut buffer)?;
+                assert!(received.len > 0);
+                assert!(received.len <= payload.len() - offset);
+                assert_eq!(
+                    &buffer[..received.len],
+                    &payload[offset..offset + received.len]
+                );
+                let size = received.segment_size.unwrap_or(received.len);
+                for chunk in buffer[..received.len].chunks(size) {
+                    assert_eq!(chunk.len(), 1024.min(payload.len() - offset));
+                    offset += chunk.len();
+                    count += 1;
+                }
+            }
+            assert_eq!(count, 4);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn coalesced_metadata_validation() {
         let mut control = Vec::new();
         control.extend_from_slice(&(size_of::<ControlHeader>() + 4).to_ne_bytes());
