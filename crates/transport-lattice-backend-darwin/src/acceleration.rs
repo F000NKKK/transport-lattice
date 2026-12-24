@@ -118,8 +118,11 @@ fn extended_send_preserves_datagrams() -> std::io::Result<()> {
     Ok(())
 }
 
-use transport_lattice_platform::acceleration::{ReceiveSlot, UdpCapabilities};
+use transport_lattice_platform::acceleration::UdpCapabilities;
+#[cfg(test)]
+use transport_lattice_platform::acceleration::ReceiveSlot;
 
+#[cfg(test)]
 fn recv_batch(
     socket: &std::net::UdpSocket,
     slots: &mut [ReceiveSlot<'_>],
@@ -172,6 +175,7 @@ fn recv_batch(
 }
 
 #[test]
+#[ignore = "private Darwin ABI can silently truncate datagrams; diagnostic only"]
 fn extended_receive_preserves_boundaries() -> std::io::Result<()> {
     use std::{
         io,
@@ -227,28 +231,29 @@ impl transport_lattice_backend_native::acceleration::UdpAcceleration for DarwinU
     type CoalescedState = ();
 
     fn capabilities(_socket: &std::net::UdpSocket) -> UdpCapabilities {
-        // Keep private ABI operations disabled until native validation passes.
-        UdpCapabilities::empty()
+        // Receive remains disabled: some Darwin kernels omit MSG_TRUNC.
+        if batch_symbols().0.is_some() {
+            UdpCapabilities::BATCH_SEND
+        } else {
+            UdpCapabilities::empty()
+        }
     }
 
     fn send_batch(socket: &std::net::UdpSocket, packets: &[&[u8]]) -> std::io::Result<usize> {
         send_batch(socket, packets)
     }
-
-    fn recv_batch(
-        socket: &std::net::UdpSocket,
-        slots: &mut [ReceiveSlot<'_>],
-    ) -> std::io::Result<usize> {
-        recv_batch(socket, slots)
-    }
 }
 
 #[test]
-fn darwin_driver_does_not_advertise_unvalidated_operations() {
+fn darwin_driver_advertises_only_validated_send() {
     use transport_lattice_backend_native::acceleration::UdpAcceleration;
     let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     assert_eq!(
         DarwinUdpAcceleration::capabilities(&socket),
-        UdpCapabilities::empty()
+        if batch_symbols().0.is_some() {
+            UdpCapabilities::BATCH_SEND
+        } else {
+            UdpCapabilities::empty()
+        }
     );
 }
