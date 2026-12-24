@@ -49,3 +49,69 @@ fn extended_datagram_abi_discovery() {
     assert_eq!(size_of::<Message>(), 56);
     assert_eq!(std::mem::offset_of!(Message, data_len), 48);
 }
+
+#[repr(C)]
+struct IoVec {
+    base: *mut core::ffi::c_void,
+    len: usize,
+}
+
+fn send_batch(socket: &std::net::UdpSocket, packets: &[&[u8]]) -> std::io::Result<usize> {
+    use std::{io, os::fd::AsRawFd};
+    let count = packets.len().min(32);
+    if count == 0 {
+        return Ok(0);
+    }
+    let send = batch_symbols().0.ok_or(io::ErrorKind::Unsupported)?;
+    // SAFETY: zero is valid for all fields of these C descriptor structures.
+    let mut vectors: [IoVec; 32] = unsafe { std::mem::zeroed() };
+    // SAFETY: zero initializes optional pointers and lengths.
+    let mut messages: [Message; 32] = unsafe { std::mem::zeroed() };
+    for (index, packet) in packets[..count].iter().enumerate() {
+        vectors[index].base = packet.as_ptr().cast_mut().cast();
+        vectors[index].len = packet.len();
+        messages[index].iov = (&raw mut vectors[index]).cast();
+        messages[index].iov_len = 1;
+    }
+    // SAFETY: descriptors and borrowed payloads remain live for the call.
+    let sent = unsafe { send(socket.as_raw_fd(), messages.as_mut_ptr(), count as u32, 0) };
+    if sent < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if sent as usize > count {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(sent as usize)
+}
+
+#[test]
+fn extended_send_preserves_datagrams() -> std::io::Result<()> {
+    use std::{io, net::UdpSocket, time::Duration};
+    if batch_symbols().0.is_none() {
+        eprintln!("sendmsg_x unavailable");
+        return Ok(());
+    }
+    for address in ["127.0.0.1:0", "[::1]:0"] {
+        let receiver = UdpSocket::bind(address)?;
+        receiver.set_read_timeout(Some(Duration::from_secs(2)))?;
+        let sender = UdpSocket::bind(address)?;
+        sender.connect(receiver.local_addr()?)?;
+        sender.set_nonblocking(true)?;
+        let packets: [&[u8]; 3] = [b"abc", b"longer payload", b"tail"];
+        let mut offset = 0;
+        while offset < packets.len() {
+            let sent = send_batch(&sender, &packets[offset..])?;
+            if sent == 0 {
+                return Err(io::ErrorKind::WriteZero.into());
+            }
+            offset += sent;
+        }
+        let mut buffer = [0u8; 64];
+        for packet in packets {
+            let len = receiver.recv(&mut buffer)?;
+            assert_eq!(&buffer[..len], packet);
+        }
+        assert_eq!(send_batch(&sender, &[])?, 0);
+    }
+    Ok(())
+}
