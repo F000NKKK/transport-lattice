@@ -143,13 +143,16 @@ fn recv_batch(
         return Ok(0);
     }
     let receive = batch_symbols().1.ok_or(io::ErrorKind::Unsupported)?;
+    // A full-size staging buffer avoids relying on Darwin's truncation flag.
+    // UDP payloads on ordinary IPv4/IPv6 sockets fit within 65535 bytes.
+    let mut staging = vec![0u8; count * 65536];
     // SAFETY: zero initializes optional C descriptor fields.
     let mut vectors: [IoVec; 32] = unsafe { std::mem::zeroed() };
     // SAFETY: all fields admit zero.
     let mut messages: [Message; 32] = unsafe { std::mem::zeroed() };
-    for (index, slot) in slots[..count].iter_mut().enumerate() {
-        vectors[index].base = slot.buffer.as_mut_ptr().cast();
-        vectors[index].len = slot.buffer.len();
+    for (index, buffer) in staging.chunks_exact_mut(65536).enumerate() {
+        vectors[index].base = buffer.as_mut_ptr().cast();
+        vectors[index].len = buffer.len();
         messages[index].iov = (&raw mut vectors[index]).cast();
         messages[index].iov_len = 1;
     }
@@ -169,7 +172,12 @@ fn recv_batch(
     if received as usize > count {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    for (slot, message) in slots.iter_mut().zip(&messages).take(received as usize) {
+    for (index, (slot, message)) in slots
+        .iter_mut()
+        .zip(&messages)
+        .take(received as usize)
+        .enumerate()
+    {
         #[cfg(test)]
         eprintln!(
             "recvmsg_x: capacity={}, data_len={}, flags={:#x}",
@@ -177,7 +185,12 @@ fn recv_batch(
             message.data_len,
             message.flags
         );
+        if message.data_len > 65536 || message.flags & 0x10 != 0 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
         slot.len = message.data_len.min(slot.buffer.len());
+        let start = index * 65536;
+        slot.buffer[..slot.len].copy_from_slice(&staging[start..start + slot.len]);
         // Darwin MSG_TRUNC is 0x10.
         slot.truncated = message.flags & 0x10 != 0 || message.data_len > slot.buffer.len();
     }
