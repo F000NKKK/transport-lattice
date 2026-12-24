@@ -115,3 +115,97 @@ fn extended_send_preserves_datagrams() -> std::io::Result<()> {
     }
     Ok(())
 }
+
+struct ReceiveSlot<'a> {
+    buffer: &'a mut [u8],
+    len: usize,
+    truncated: bool,
+}
+
+fn recv_batch(
+    socket: &std::net::UdpSocket,
+    slots: &mut [ReceiveSlot<'_>],
+) -> std::io::Result<usize> {
+    use std::{io, os::fd::AsRawFd};
+    let count = slots.len().min(32);
+    if count == 0 {
+        return Ok(0);
+    }
+    let receive = batch_symbols().1.ok_or(io::ErrorKind::Unsupported)?;
+    // SAFETY: zero initializes optional C descriptor fields.
+    let mut vectors: [IoVec; 32] = unsafe { std::mem::zeroed() };
+    // SAFETY: all fields admit zero.
+    let mut messages: [Message; 32] = unsafe { std::mem::zeroed() };
+    for (index, slot) in slots[..count].iter_mut().enumerate() {
+        vectors[index].base = slot.buffer.as_mut_ptr().cast();
+        vectors[index].len = slot.buffer.len();
+        messages[index].iov = (&raw mut vectors[index]).cast();
+        messages[index].iov_len = 1;
+    }
+    // SAFETY: descriptors refer to distinct writable buffers for the call.
+    // Darwin MSG_DONTWAIT is 0x80.
+    let received = unsafe {
+        receive(socket.as_raw_fd(), messages.as_mut_ptr(), count as u32, 0x80)
+    };
+    if received < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if received as usize > count {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    for (slot, message) in slots.iter_mut().zip(&messages).take(received as usize) {
+        slot.len = message.data_len.min(slot.buffer.len());
+        // Darwin MSG_TRUNC is 0x10.
+        slot.truncated = message.flags & 0x10 != 0 || message.data_len > slot.buffer.len();
+    }
+    Ok(received as usize)
+}
+
+#[test]
+fn extended_receive_preserves_boundaries() -> std::io::Result<()> {
+    use std::{
+        io,
+        net::UdpSocket,
+        time::{Duration, Instant},
+    };
+    if batch_symbols().1.is_none() {
+        eprintln!("recvmsg_x unavailable");
+        return Ok(());
+    }
+    for address in ["127.0.0.1:0", "[::1]:0"] {
+        let receiver = UdpSocket::bind(address)?;
+        let sender = UdpSocket::bind(address)?;
+        sender.connect(receiver.local_addr()?)?;
+        receiver.set_nonblocking(true)?;
+        for packet in [b"abc".as_slice(), b"oversized", b"tail"] {
+            sender.send(packet)?;
+        }
+        let mut buffers = [[0u8; 4]; 3];
+        let mut slots = buffers.each_mut().map(|buffer| ReceiveSlot {
+            buffer,
+            len: usize::MAX,
+            truncated: false,
+        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut offset = 0;
+        while offset < slots.len() {
+            match recv_batch(&receiver, &mut slots[offset..]) {
+                Ok(count) => offset += count,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                Err(error) => return Err(error),
+            }
+            if Instant::now() >= deadline && offset < slots.len() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+        }
+        for (slot, (expected, truncated)) in slots.iter().zip([
+            (b"abc".as_slice(), false),
+            (b"over".as_slice(), true),
+            (b"tail".as_slice(), false),
+        ]) {
+            assert_eq!(&slot.buffer[..slot.len], expected);
+            assert_eq!(slot.truncated, truncated);
+        }
+    }
+    Ok(())
+}
