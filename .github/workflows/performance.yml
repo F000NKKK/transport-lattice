@@ -84,6 +84,19 @@ jobs:
           path: |
             udp-linux-receive.csv
             udp-linux-receive.log
+      - name: Compare UDP send stack frame isolation
+        run: |
+          set -o pipefail
+          cargo test --release -p transport-lattice-backend-linux udp_batch_send_benchmark -- --ignored --nocapture 2>&1 | tee udp-linux-send.log
+          grep -E '^(family,payload_bytes,|127\.0\.0\.1:0,|\[::1\]:0,)' udp-linux-send.log > udp-linux-send.csv
+          test "$(wc -l < udp-linux-send.csv)" -eq 97
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: udp-linux-send-${{ matrix.os }}
+          path: |
+            udp-linux-send.csv
+            udp-linux-send.log
   udp-windows:
     runs-on: windows-latest
     timeout-minutes: 15
