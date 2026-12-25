@@ -106,6 +106,9 @@ fn send_batch_sized<const LIMIT: usize>(
 ) -> io::Result<usize> {
     use std::{mem, os::fd::AsRawFd};
     let count = packets.len().min(LIMIT);
+    if count == 0 {
+        return Ok(0);
+    }
     // SAFETY: zero initializes unused C message fields. Each iovec points
     // into an immutable caller buffer, and sendmmsg reads only these bytes.
     // The kernel writes message lengths into the local message array.
