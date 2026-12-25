@@ -279,6 +279,15 @@ pub(super) fn udp_option_supported(socket: &StdUdpSocket, option: libc::c_int) -
     }
 }
 
+#[test]
+fn udp_capability_probe_rejects_unknown_option() -> io::Result<()> {
+    for address in ["127.0.0.1:0", "[::1]:0"] {
+        let socket = StdUdpSocket::bind(address)?;
+        assert!(!udp_option_supported(&socket, libc::c_int::MAX));
+    }
+    Ok(())
+}
+
 pub(super) fn enable_coalescing(socket: &StdUdpSocket) -> io::Result<()> {
     use std::{mem, os::fd::AsRawFd};
     let enabled: libc::c_int = 1;
