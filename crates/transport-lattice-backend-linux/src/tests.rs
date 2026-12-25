@@ -394,7 +394,7 @@ fn udp_batch_partial_receive_preserves_unused_slots() -> std::io::Result<()> {
         let receiver = UdpSocket::bind(address)?;
         sender.connect(receiver.local_addr()?)?;
         receiver.connect(sender.local_addr()?)?;
-        for capacity in [2, 3, 4, 5, 8, 9, 32, 33, 64] {
+        for capacity in [2, 3, 4, 5, 8, 9, 16, 17, 32, 33, 64] {
             let packets: [&[u8]; 2] = [b"", b"oversized"];
             let mut storage = vec![[0xa5; 4]; capacity];
             let mut borrowed: Vec<_> = storage
@@ -418,7 +418,7 @@ fn udp_batch_partial_receive_preserves_unused_slots() -> std::io::Result<()> {
             assert!(!borrowed[0].truncated);
             assert_eq!(borrowed[1].len, 4);
             assert!(borrowed[1].truncated);
-            assert_eq!(borrowed[1].buffer, b"over");
+            assert_eq!(&borrowed[1].buffer[..], b"over");
             assert_eq!(
                 LinuxUdpAcceleration::recv_batch(&receiver, &mut borrowed[2..])
                     .unwrap_or_else(|error| {
@@ -430,7 +430,7 @@ fn udp_batch_partial_receive_preserves_unused_slots() -> std::io::Result<()> {
             for slot in &borrowed[2..] {
                 assert_eq!(slot.len, usize::MAX);
                 assert!(!slot.truncated);
-                assert_eq!(slot.buffer, &[0xa5; 4]);
+                assert_eq!(&slot.buffer[..], &[0xa5; 4]);
             }
 
             assert_eq!(LinuxUdpAcceleration::send_batch(&sender, &packets)?, 2);
@@ -447,6 +447,53 @@ fn udp_batch_partial_receive_preserves_unused_slots() -> std::io::Result<()> {
                 assert!(!slot.truncated);
                 assert_eq!(slot.storage_mut(), &[0xa5; 8]);
             }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn udp_batch_caps_single_syscall_at_sixty_four() -> std::io::Result<()> {
+    use crate::LinuxUdpAcceleration;
+    use std::net::UdpSocket;
+    use transport_lattice_backend_native::acceleration::UdpAcceleration;
+    use transport_lattice_platform::acceleration::ReceiveSlot;
+
+    for address in ["127.0.0.1:0", "[::1]:0"] {
+        let sender = UdpSocket::bind(address)?;
+        let receiver = UdpSocket::bind(address)?;
+        sender.connect(receiver.local_addr()?)?;
+        receiver.connect(sender.local_addr()?)?;
+        let packets = [[42u8; 1]; 65];
+        let slices = packets.each_ref().map(|packet| &packet[..]);
+        assert_eq!(LinuxUdpAcceleration::send_batch(&sender, &slices)?, 64);
+        assert_eq!(
+            LinuxUdpAcceleration::send_batch(&sender, &slices[64..])?,
+            1
+        );
+
+        let mut storage = [[0u8; 1]; 65];
+        let mut slots = storage.each_mut().map(|buffer| ReceiveSlot {
+            buffer,
+            len: usize::MAX,
+            truncated: false,
+        });
+        let mut received = LinuxUdpAcceleration::recv_batch(&receiver, &mut slots)?;
+        assert!((1..=64).contains(&received));
+        while received < 64 {
+            let count = LinuxUdpAcceleration::recv_batch(&receiver, &mut slots[received..64])?;
+            assert!(count > 0);
+            received += count;
+        }
+        assert_eq!(slots[64].len, usize::MAX);
+        assert_eq!(
+            LinuxUdpAcceleration::recv_batch(&receiver, &mut slots[64..])?,
+            1
+        );
+        for slot in &slots {
+            assert_eq!(slot.len, 1);
+            assert!(!slot.truncated);
+            assert_eq!(&slot.buffer[..], &[42]);
         }
     }
     Ok(())
