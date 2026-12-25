@@ -2,6 +2,10 @@
 use std::{io, net::UdpSocket as StdUdpSocket};
 use transport_lattice_platform::acceleration::CoalescedDatagrams;
 
+// Linux UAPI UDP socket options, shared by capability probing and syscalls.
+const UDP_SEGMENT: libc::c_int = 103;
+const UDP_GRO: libc::c_int = 104;
+
 // Linux CMSG_ALIGN rounds the header and payload separately to sizeof(size_t).
 const fn ancillary_words(payload_bytes: usize) -> usize {
     let alignment = std::mem::size_of::<usize>();
@@ -45,7 +49,7 @@ pub(crate) fn send_segmented_linux(
             return Err(io::ErrorKind::InvalidInput.into());
         }
         (*header).cmsg_level = libc::IPPROTO_UDP;
-        (*header).cmsg_type = 103; // Linux UAPI UDP_SEGMENT.
+        (*header).cmsg_type = UDP_SEGMENT;
         (*header).cmsg_len = libc::CMSG_LEN(mem::size_of::<u16>() as u32) as _;
         ptr::write_unaligned(libc::CMSG_DATA(header).cast::<u16>(), segment_size);
         let result = libc::sendmsg(socket.as_raw_fd(), &msg, libc::MSG_DONTWAIT);
@@ -119,7 +123,7 @@ pub(super) fn recv_gro_linux(
             if header_len < mem::size_of::<libc::cmsghdr>() || header_len > remaining {
                 return Err(io::ErrorKind::InvalidData.into());
             }
-            if (*header).cmsg_level == libc::IPPROTO_UDP && (*header).cmsg_type == 104 {
+            if (*header).cmsg_level == libc::IPPROTO_UDP && (*header).cmsg_type == UDP_GRO {
                 if (*header).cmsg_len < libc::CMSG_LEN(mem::size_of::<libc::c_int>() as u32) as _ {
                     return Err(io::ErrorKind::InvalidData.into());
                 }
@@ -282,7 +286,7 @@ pub(super) fn enable_coalescing(socket: &StdUdpSocket) -> io::Result<()> {
         libc::setsockopt(
             socket.as_raw_fd(),
             libc::IPPROTO_UDP,
-            104, // Linux UAPI UDP_GRO.
+            UDP_GRO,
             (&enabled as *const libc::c_int).cast(),
             mem::size_of_val(&enabled) as libc::socklen_t,
         )
@@ -301,7 +305,7 @@ impl transport_lattice_backend_native::acceleration::UdpAcceleration for LinuxUd
 
     fn prepare_socket(socket: &StdUdpSocket) -> io::Result<()> {
         use std::{mem, os::fd::AsRawFd};
-        for option in [103, 104] {
+        for option in [UDP_SEGMENT, UDP_GRO] {
             if !udp_option_supported(socket, option) {
                 continue;
             }
@@ -328,10 +332,10 @@ impl transport_lattice_backend_native::acceleration::UdpAcceleration for LinuxUd
     ) -> transport_lattice_platform::acceleration::UdpCapabilities {
         use transport_lattice_platform::acceleration::UdpCapabilities;
         let mut capabilities = UdpCapabilities::BATCH_SEND | UdpCapabilities::BATCH_RECEIVE;
-        if udp_option_supported(socket, 103) {
+        if udp_option_supported(socket, UDP_SEGMENT) {
             capabilities |= UdpCapabilities::SEGMENTED_SEND;
         }
-        if udp_option_supported(socket, 104) {
+        if udp_option_supported(socket, UDP_GRO) {
             capabilities |= UdpCapabilities::COALESCED_RECEIVE;
         }
         capabilities
