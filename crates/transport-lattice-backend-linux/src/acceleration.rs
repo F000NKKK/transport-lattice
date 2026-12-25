@@ -110,6 +110,36 @@ fn batch_messages<const LIMIT: usize>(
     std::array::from_fn(|index| batch_message(base.wrapping_add(index)))
 }
 
+#[test]
+fn batch_message_headers_reference_distinct_vectors() {
+    fn check<const N: usize>() {
+        let mut vectors = [libc::iovec {
+            iov_base: std::ptr::null_mut(),
+            iov_len: 0,
+        }; N];
+        let base = vectors.as_mut_ptr();
+        let messages = batch_messages(&mut vectors);
+        for (index, message) in messages.iter().enumerate() {
+            assert_eq!(message.msg_hdr.msg_iov, base.wrapping_add(index));
+            assert_eq!(message.msg_hdr.msg_iovlen, 1);
+            assert!(message.msg_hdr.msg_name.is_null());
+            assert!(message.msg_hdr.msg_control.is_null());
+            assert_eq!(message.msg_hdr.msg_namelen, 0);
+            assert_eq!(message.msg_hdr.msg_controllen, 0);
+            assert_eq!(message.msg_hdr.msg_flags, 0);
+            assert_eq!(message.msg_len, 0);
+        }
+    }
+
+    check::<1>();
+    check::<2>();
+    check::<4>();
+    check::<8>();
+    check::<16>();
+    check::<32>();
+    check::<64>();
+}
+
 pub(super) fn send_batch_linux(socket: &StdUdpSocket, packets: &[&[u8]]) -> io::Result<usize> {
     match packets.len() {
         0 => Ok(0),
