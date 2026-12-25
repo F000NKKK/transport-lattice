@@ -11,10 +11,17 @@ pub(crate) fn send_segmented_linux(
 
     // cmsghdr alignment is required by CMSG_FIRSTHDR and CMSG_DATA.
     // CMSG_SPACE includes alignment padding for the UDP_SEGMENT u16.
+    // Linux CMSG_ALIGN rounds both the header and payload to sizeof(size_t).
+    const ALIGN: usize = std::mem::size_of::<usize>();
     const CONTROL_BYTES: usize =
-        unsafe { libc::CMSG_SPACE(std::mem::size_of::<u16>() as u32) as usize };
+        (std::mem::size_of::<libc::cmsghdr>().div_ceil(ALIGN)
+            + std::mem::size_of::<u16>().div_ceil(ALIGN))
+            * ALIGN;
     const CONTROL_WORDS: usize = CONTROL_BYTES.div_ceil(std::mem::size_of::<usize>());
     let mut control = [0usize; CONTROL_WORDS];
+    debug_assert_eq!(CONTROL_BYTES, unsafe {
+        libc::CMSG_SPACE(mem::size_of::<u16>() as u32) as usize
+    });
     let mut iov = libc::iovec {
         iov_base: data.as_ptr().cast_mut().cast(),
         iov_len: data.len(),
