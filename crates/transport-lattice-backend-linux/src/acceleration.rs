@@ -115,11 +115,15 @@ fn send_batch_sized<const LIMIT: usize>(
     unsafe {
         let mut vectors: [libc::iovec; LIMIT] = mem::zeroed();
         let mut messages: [libc::mmsghdr; LIMIT] = mem::zeroed();
-        for index in 0..count {
-            vectors[index].iov_base = packets[index].as_ptr().cast_mut().cast();
-            vectors[index].iov_len = packets[index].len();
-            messages[index].msg_hdr.msg_iov = &mut vectors[index];
-            messages[index].msg_hdr.msg_iovlen = 1;
+        for ((packet, vector), message) in packets[..count]
+            .iter()
+            .zip(vectors.iter_mut())
+            .zip(messages.iter_mut())
+        {
+            vector.iov_base = packet.as_ptr().cast_mut().cast();
+            vector.iov_len = packet.len();
+            message.msg_hdr.msg_iov = vector;
+            message.msg_hdr.msg_iovlen = 1;
         }
         let result = libc::sendmmsg(
             socket.as_raw_fd(),
@@ -317,12 +321,16 @@ fn recv_batch_sized<const LIMIT: usize, S: BatchSlot>(
     unsafe {
         let mut vectors: [libc::iovec; LIMIT] = mem::zeroed();
         let mut messages: [libc::mmsghdr; LIMIT] = mem::zeroed();
-        for (index, slot) in slots[..count].iter_mut().enumerate() {
+        for ((slot, vector), message) in slots[..count]
+            .iter_mut()
+            .zip(vectors.iter_mut())
+            .zip(messages.iter_mut())
+        {
             let buffer = slot.writable();
-            vectors[index].iov_base = buffer.as_mut_ptr().cast();
-            vectors[index].iov_len = buffer.len();
-            messages[index].msg_hdr.msg_iov = &mut vectors[index];
-            messages[index].msg_hdr.msg_iovlen = 1;
+            vector.iov_base = buffer.as_mut_ptr().cast();
+            vector.iov_len = buffer.len();
+            message.msg_hdr.msg_iov = vector;
+            message.msg_hdr.msg_iovlen = 1;
         }
         let received = libc::recvmmsg(
             socket.as_raw_fd(),
