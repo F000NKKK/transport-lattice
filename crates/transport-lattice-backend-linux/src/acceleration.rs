@@ -101,6 +101,18 @@ fn batch_message(vector: &mut libc::iovec) -> libc::mmsghdr {
     }
 }
 
+// The array length guarantees one distinct iovec for each message.
+#[inline]
+fn batch_messages<const LIMIT: usize>(
+    vectors: &mut [libc::iovec; LIMIT],
+) -> [libc::mmsghdr; LIMIT] {
+    let base = vectors.as_mut_ptr();
+    std::array::from_fn(|index| {
+        // SAFETY: from_fn visits each index in 0..LIMIT exactly once.
+        batch_message(unsafe { &mut *base.add(index) })
+    })
+}
+
 pub(super) fn send_batch_linux(socket: &StdUdpSocket, packets: &[&[u8]]) -> io::Result<usize> {
     match packets.len() {
         0 => Ok(0),
@@ -142,9 +154,7 @@ fn send_batch_sized<const LIMIT: usize>(
                 }
             }
         });
-        let mut vector_iter = vectors.iter_mut();
-        let mut messages: [libc::mmsghdr; LIMIT] =
-            std::array::from_fn(|_| batch_message(vector_iter.next().unwrap()));
+        let mut messages = batch_messages(&mut vectors);
         let result = libc::sendmmsg(
             socket.as_raw_fd(),
             messages.as_mut_ptr(),
@@ -354,9 +364,7 @@ fn recv_batch_sized<const LIMIT: usize, S: BatchSlot>(
                 }
             }
         });
-        let mut vector_iter = vectors.iter_mut();
-        let mut messages: [libc::mmsghdr; LIMIT] =
-            std::array::from_fn(|_| batch_message(vector_iter.next().unwrap()));
+        let mut messages = batch_messages(&mut vectors);
         let received = libc::recvmmsg(
             socket.as_raw_fd(),
             messages.as_mut_ptr(),
