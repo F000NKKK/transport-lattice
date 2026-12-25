@@ -51,6 +51,9 @@ pub(crate) fn send_segmented_linux(
         let result = libc::sendmsg(socket.as_raw_fd(), &msg, libc::MSG_DONTWAIT);
         if result < 0 {
             Err(io::Error::last_os_error())
+        } else if result as usize != data.len() {
+            // UDP sends are atomic, including segmented datagrams.
+            Err(io::ErrorKind::InvalidData.into())
         } else {
             Ok(result as usize)
         }
