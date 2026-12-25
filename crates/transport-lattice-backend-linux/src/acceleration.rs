@@ -94,6 +94,8 @@ pub(super) fn send_batch_linux(socket: &StdUdpSocket, packets: &[&[u8]]) -> io::
     }
 }
 
+// Keep descriptor storage in the selected specialization, not the dispatcher.
+#[inline(never)]
 fn send_batch_sized<const LIMIT: usize>(
     socket: &StdUdpSocket,
     packets: &[&[u8]],
