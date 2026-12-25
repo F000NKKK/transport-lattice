@@ -352,7 +352,10 @@ fn udp_singleton_batch_preserves_metadata_on_would_block() -> std::io::Result<()
             let mut owned = OwnedReceiveSlot::from_storage(vec![0xa5; capacity + 4], capacity)?;
             let pointer = owned.storage_mut().as_ptr();
             assert_eq!(LinuxUdpAcceleration::send_batch(&sender, &[packet])?, 1);
-            assert_eq!(LinuxUdpAcceleration::recv_owned_batch(&receiver, &mut [])?, 0);
+            assert_eq!(
+                LinuxUdpAcceleration::recv_owned_batch(&receiver, &mut [])?,
+                0
+            );
             assert_eq!(
                 LinuxUdpAcceleration::recv_owned_batch(&receiver, slice::from_mut(&mut owned))?,
                 1
