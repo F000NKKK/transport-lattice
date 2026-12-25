@@ -734,15 +734,28 @@ fn udp_batch_receive_benchmark() -> std::io::Result<()> {
                             let start = Instant::now();
                             let mut offset = 0;
                             while offset < batch {
-                                let count = match mode {
+                                let result = match mode {
                                     0 => {
                                         let slot = &mut borrowed[offset];
-                                        slot.len = receiver.recv(slot.buffer)?;
-                                        slot.truncated = false;
-                                        1
+                                        receiver.recv(slot.buffer).map(|len| {
+                                            slot.len = len;
+                                            slot.truncated = false;
+                                            1
+                                        })
                                     }
-                                    1 => recv_batch(&receiver, &mut borrowed[offset..])?,
-                                    _ => recv_padded_batch(&receiver, &mut owned[offset..])?,
+                                    1 => recv_batch(&receiver, &mut borrowed[offset..]),
+                                    _ => recv_padded_batch(&receiver, &mut owned[offset..]),
+                                };
+                                let count = match result {
+                                    Ok(count) => count,
+                                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                                        if start.elapsed() >= Duration::from_secs(2) {
+                                            return Err(io::ErrorKind::TimedOut.into());
+                                        }
+                                        std::thread::yield_now();
+                                        continue;
+                                    }
+                                    Err(error) => return Err(error),
                                 };
                                 if count == 0 {
                                     return Err(io::ErrorKind::InvalidData.into());
