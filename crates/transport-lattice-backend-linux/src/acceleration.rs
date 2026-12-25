@@ -234,13 +234,12 @@ fn send_batch_sized<const LIMIT: usize>(
             Err(io::ErrorKind::InvalidData.into())
         } else {
             let sent = result as usize;
-            if messages[..sent]
+            // Linux UDP sends are atomic. Keep the per-message invariant check
+            // in debug builds without adding a second pass to the release path.
+            debug_assert!(messages[..sent]
                 .iter()
                 .zip(&packets[..sent])
-                .any(|(message, packet)| message.msg_len as usize != packet.len())
-            {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
+                .all(|(message, packet)| message.msg_len as usize == packet.len()));
             Ok(sent)
         }
     }
