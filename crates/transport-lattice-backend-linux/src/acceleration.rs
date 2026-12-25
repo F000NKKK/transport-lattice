@@ -282,30 +282,36 @@ impl BatchSlot for transport_lattice_platform::acceleration::OwnedReceiveSlot {
     }
 }
 
+#[inline(never)]
 fn recv_batch_sized<const LIMIT: usize, S: BatchSlot>(
     socket: &StdUdpSocket,
     slots: &mut [S],
 ) -> io::Result<usize> {
-    use std::{mem, os::fd::AsRawFd};
+    use std::{mem::MaybeUninit, os::fd::AsRawFd};
     let count = slots.len().min(LIMIT);
     if count == 0 {
         return Ok(0);
     }
-    // SAFETY: zero initializes unused C message fields. Each iovec
-    // borrows a distinct caller-owned buffer for the syscall duration.
+    // SAFETY: the first count descriptors are initialized before the syscall.
+    // Each iovec borrows a distinct writable buffer. Only the initialized
+    // prefix reported by the kernel is read afterwards.
     unsafe {
-        let mut vectors: [libc::iovec; LIMIT] = mem::zeroed();
-        let mut messages: [libc::mmsghdr; LIMIT] = mem::zeroed();
+        let mut vectors = [const { MaybeUninit::<libc::iovec>::uninit() }; LIMIT];
+        let mut messages = [const { MaybeUninit::<libc::mmsghdr>::uninit() }; LIMIT];
         for (index, slot) in slots[..count].iter_mut().enumerate() {
             let buffer = slot.writable();
-            vectors[index].iov_base = buffer.as_mut_ptr().cast();
-            vectors[index].iov_len = buffer.len();
-            messages[index].msg_hdr.msg_iov = &mut vectors[index];
-            messages[index].msg_hdr.msg_iovlen = 1;
+            let vector = vectors[index].write(libc::iovec {
+                iov_base: buffer.as_mut_ptr().cast(),
+                iov_len: buffer.len(),
+            });
+            let mut message: libc::mmsghdr = std::mem::zeroed();
+            message.msg_hdr.msg_iov = vector;
+            message.msg_hdr.msg_iovlen = 1;
+            messages[index].write(message);
         }
         let received = libc::recvmmsg(
             socket.as_raw_fd(),
-            messages.as_mut_ptr(),
+            messages.as_mut_ptr().cast(),
             count as libc::c_uint,
             libc::MSG_DONTWAIT,
             std::ptr::null_mut(),
@@ -317,6 +323,7 @@ fn recv_batch_sized<const LIMIT: usize, S: BatchSlot>(
             return Err(io::ErrorKind::InvalidData.into());
         }
         for (slot, message) in slots.iter_mut().zip(&messages).take(received as usize) {
+            let message = message.assume_init_ref();
             slot.complete(
                 message.msg_len as usize,
                 message.msg_hdr.msg_flags & libc::MSG_TRUNC != 0,
