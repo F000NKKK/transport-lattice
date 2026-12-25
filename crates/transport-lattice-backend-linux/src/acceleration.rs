@@ -226,7 +226,8 @@ impl transport_lattice_backend_native::acceleration::UdpAcceleration for LinuxUd
     ) -> io::Result<usize> {
         match slots.len() {
             0 => Ok(0),
-            1..=8 => recv_batch_sized::<8, _>(socket, slots),
+            1 => recv_batch_sized::<1, _>(socket, slots),
+            2..=8 => recv_batch_sized::<8, _>(socket, slots),
             9..=32 => recv_batch_sized::<32, _>(socket, slots),
             _ => recv_batch_sized::<64, _>(socket, slots),
         }
@@ -238,7 +239,8 @@ impl transport_lattice_backend_native::acceleration::UdpAcceleration for LinuxUd
     ) -> io::Result<usize> {
         match slots.len() {
             0 => Ok(0),
-            1..=8 => recv_batch_sized::<8, _>(socket, slots),
+            1 => recv_batch_sized::<1, _>(socket, slots),
+            2..=8 => recv_batch_sized::<8, _>(socket, slots),
             9..=32 => recv_batch_sized::<32, _>(socket, slots),
             _ => recv_batch_sized::<64, _>(socket, slots),
         }
@@ -423,49 +425,6 @@ fn udp_batch_receive_benchmark() -> std::io::Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
-fn send_batch_baseline(socket: &StdUdpSocket, packets: &[&[u8]]) -> io::Result<usize> {
-    match packets.len() {
-        0 => Ok(0),
-        1..=8 => send_batch_baseline_sized::<8>(socket, packets),
-        9..=32 => send_batch_baseline_sized::<32>(socket, packets),
-        _ => send_batch_baseline_sized::<64>(socket, packets),
-    }
-}
-
-#[cfg(test)]
-fn send_batch_baseline_sized<const LIMIT: usize>(
-    socket: &StdUdpSocket,
-    packets: &[&[u8]],
-) -> io::Result<usize> {
-    use std::{mem, os::fd::AsRawFd};
-    let count = packets.len().min(LIMIT);
-    // SAFETY: zero initializes unused C message fields. Each iovec points
-    // into an immutable caller buffer, and sendmmsg reads only these bytes.
-    // The kernel writes message lengths into the local message array.
-    unsafe {
-        let mut vectors: [libc::iovec; LIMIT] = mem::zeroed();
-        let mut messages: [libc::mmsghdr; LIMIT] = mem::zeroed();
-        for index in 0..count {
-            vectors[index].iov_base = packets[index].as_ptr().cast_mut().cast();
-            vectors[index].iov_len = packets[index].len();
-            messages[index].msg_hdr.msg_iov = &mut vectors[index];
-            messages[index].msg_hdr.msg_iovlen = 1;
-        }
-        let result = libc::sendmmsg(
-            socket.as_raw_fd(),
-            messages.as_mut_ptr(),
-            count as libc::c_uint,
-            libc::MSG_DONTWAIT,
-        );
-        if result < 0 {
-            Err(io::Error::last_os_error())
-        } else {
-            Ok(result as usize)
-        }
-    }
-}
-
 #[test]
 #[ignore = "loopback send benchmark"]
 fn udp_batch_send_benchmark() -> io::Result<()> {
@@ -477,6 +436,7 @@ fn udp_batch_send_benchmark() -> io::Result<()> {
         receiver.set_read_timeout(Some(Duration::from_secs(2)))?;
         let sender = StdUdpSocket::bind(address)?;
         sender.connect(receiver.local_addr()?)?;
+        sender.set_nonblocking(true)?;
         for size in [64, 512, 1200] {
             for batch in [1, 3, 8, 9, 17, 32, 33, 64] {
                 let packets: Vec<Vec<u8>> =
@@ -493,7 +453,11 @@ fn udp_batch_send_benchmark() -> io::Result<()> {
                             let mut offset = 0;
                             while offset < batch {
                                 let count = if mode == 0 {
-                                    send_batch_baseline(&sender, &slices[offset..])?
+                                    let packet = slices[offset];
+                                    if sender.send(packet)? != packet.len() {
+                                        return Err(io::ErrorKind::InvalidData.into());
+                                    }
+                                    1
                                 } else {
                                     send_batch_linux(&sender, &slices[offset..])?
                                 };
@@ -511,7 +475,7 @@ fn udp_batch_send_benchmark() -> io::Result<()> {
                         sample[mode] = elapsed.as_secs_f64() * 1e9 / (500 * batch) as f64;
                     }
                 }
-                for (mode, name) in ["baseline", "isolated"].iter().enumerate() {
+                for (mode, name) in ["ordinary", "batch"].iter().enumerate() {
                     let mut values = samples.map(|sample| sample[mode]);
                     values.sort_by(f64::total_cmp);
                     println!(

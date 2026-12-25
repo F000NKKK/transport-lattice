@@ -55,6 +55,7 @@ jobs:
           cargo test -p transport-lattice-backend-linux udp_gro_preserves_gso_payload_and_ordinary_datagrams
           cargo test -p transport-lattice-backend-linux udp_batch_receive_preserves_boundaries_and_truncation
           cargo test -p transport-lattice-backend-linux owned_udp_batch_receive_reuses_storage_and_preserves_boundaries
+          cargo test -p transport-lattice-backend-linux udp_singleton_batch_preserves_metadata_on_would_block
       - name: Compare ordinary UDP and GSO loopback
         run: |
           set -o pipefail
@@ -84,7 +85,7 @@ jobs:
           path: |
             udp-linux-receive.csv
             udp-linux-receive.log
-      - name: Compare UDP send stack frame isolation
+      - name: Compare ordinary and native UDP batch send
         run: |
           set -o pipefail
           cargo test --release -p transport-lattice-backend-linux udp_batch_send_benchmark -- --ignored --nocapture 2>&1 | tee udp-linux-send.log

@@ -297,3 +297,84 @@ fn owned_udp_batch_receive_reuses_storage_and_preserves_boundaries() {
         })
         .unwrap();
 }
+
+#[test]
+fn udp_singleton_batch_preserves_metadata_on_would_block() -> std::io::Result<()> {
+    use crate::LinuxUdpAcceleration;
+    use std::{io::ErrorKind, net::UdpSocket, slice};
+    use transport_lattice_backend_native::acceleration::UdpAcceleration;
+    use transport_lattice_platform::acceleration::{OwnedReceiveSlot, ReceiveSlot};
+
+    for address in ["127.0.0.1:0", "[::1]:0"] {
+        let sender = UdpSocket::bind(address)?;
+        let receiver = UdpSocket::bind(address)?;
+        sender.connect(receiver.local_addr()?)?;
+        receiver.connect(sender.local_addr()?)?;
+        assert_eq!(LinuxUdpAcceleration::send_batch(&sender, &[])?, 0);
+        let cases: [(&[u8], usize); 5] = [
+            (b"", 0),
+            (b"x", 0),
+            (b"abc", 4),
+            (b"abcd", 4),
+            (b"oversized", 4),
+        ];
+        for (packet, capacity) in cases {
+            let copied = packet.len().min(capacity);
+            let truncated = packet.len() > capacity;
+
+            let mut buffer = vec![0xa5; capacity];
+            let mut borrowed = ReceiveSlot {
+                buffer: &mut buffer,
+                len: usize::MAX,
+                truncated: !truncated,
+            };
+            assert_eq!(LinuxUdpAcceleration::send_batch(&sender, &[packet])?, 1);
+            assert_eq!(LinuxUdpAcceleration::recv_batch(&receiver, &mut [])?, 0);
+            assert_eq!(
+                LinuxUdpAcceleration::recv_batch(&receiver, slice::from_mut(&mut borrowed))?,
+                1
+            );
+            assert_eq!(borrowed.len, copied);
+            assert_eq!(borrowed.truncated, truncated);
+            assert_eq!(&borrowed.buffer[..copied], &packet[..copied]);
+            borrowed.len = usize::MAX;
+            borrowed.truncated = !truncated;
+            assert_eq!(
+                LinuxUdpAcceleration::recv_batch(&receiver, slice::from_mut(&mut borrowed))
+                    .unwrap_err()
+                    .kind(),
+                ErrorKind::WouldBlock
+            );
+            assert_eq!(borrowed.len, usize::MAX);
+            assert_eq!(borrowed.truncated, !truncated);
+            assert_eq!(&borrowed.buffer[..copied], &packet[..copied]);
+
+            let mut owned = OwnedReceiveSlot::from_storage(vec![0xa5; capacity + 4], capacity)?;
+            let pointer = owned.storage_mut().as_ptr();
+            assert_eq!(LinuxUdpAcceleration::send_batch(&sender, &[packet])?, 1);
+            assert_eq!(LinuxUdpAcceleration::recv_owned_batch(&receiver, &mut [])?, 0);
+            assert_eq!(
+                LinuxUdpAcceleration::recv_owned_batch(&receiver, slice::from_mut(&mut owned))?,
+                1
+            );
+            assert_eq!(owned.len, copied);
+            assert_eq!(owned.truncated, truncated);
+            assert_eq!(owned.payload(), &packet[..copied]);
+            assert_eq!(&owned.storage_mut()[capacity..], &[0xa5; 4]);
+            owned.len = usize::MAX;
+            owned.truncated = !truncated;
+            assert_eq!(
+                LinuxUdpAcceleration::recv_owned_batch(&receiver, slice::from_mut(&mut owned))
+                    .unwrap_err()
+                    .kind(),
+                ErrorKind::WouldBlock
+            );
+            assert_eq!(owned.len, usize::MAX);
+            assert_eq!(owned.truncated, !truncated);
+            assert_eq!(&owned.storage_mut()[..copied], &packet[..copied]);
+            assert_eq!(&owned.storage_mut()[capacity..], &[0xa5; 4]);
+            assert_eq!(owned.storage_mut().as_ptr(), pointer);
+        }
+    }
+    Ok(())
+}
