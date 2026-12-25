@@ -104,7 +104,7 @@ fn send_batch_sized<const LIMIT: usize>(
     socket: &StdUdpSocket,
     packets: &[&[u8]],
 ) -> io::Result<usize> {
-    use std::{mem, os::fd::AsRawFd};
+    use std::os::fd::AsRawFd;
     let count = packets.len().min(LIMIT);
     if count == 0 {
         return Ok(0);
@@ -117,7 +117,18 @@ fn send_batch_sized<const LIMIT: usize>(
             iov_base: std::ptr::null_mut(),
             iov_len: 0,
         }; LIMIT];
-        let mut messages: [libc::mmsghdr; LIMIT] = mem::zeroed();
+        let mut messages = [libc::mmsghdr {
+            msg_hdr: libc::msghdr {
+                msg_name: std::ptr::null_mut(),
+                msg_namelen: 0,
+                msg_iov: std::ptr::null_mut(),
+                msg_iovlen: 0,
+                msg_control: std::ptr::null_mut(),
+                msg_controllen: 0,
+                msg_flags: 0,
+            },
+            msg_len: 0,
+        }; LIMIT];
         for ((packet, vector), message) in packets[..count]
             .iter()
             .zip(vectors.iter_mut())
@@ -314,7 +325,7 @@ fn recv_batch_sized<const LIMIT: usize, S: BatchSlot>(
     socket: &StdUdpSocket,
     slots: &mut [S],
 ) -> io::Result<usize> {
-    use std::{mem, os::fd::AsRawFd};
+    use std::os::fd::AsRawFd;
     let count = slots.len().min(LIMIT);
     if count == 0 {
         return Ok(0);
@@ -326,7 +337,18 @@ fn recv_batch_sized<const LIMIT: usize, S: BatchSlot>(
             iov_base: std::ptr::null_mut(),
             iov_len: 0,
         }; LIMIT];
-        let mut messages: [libc::mmsghdr; LIMIT] = mem::zeroed();
+        let mut messages = [libc::mmsghdr {
+            msg_hdr: libc::msghdr {
+                msg_name: std::ptr::null_mut(),
+                msg_namelen: 0,
+                msg_iov: std::ptr::null_mut(),
+                msg_iovlen: 0,
+                msg_control: std::ptr::null_mut(),
+                msg_controllen: 0,
+                msg_flags: 0,
+            },
+            msg_len: 0,
+        }; LIMIT];
         for ((slot, vector), message) in slots[..count]
             .iter_mut()
             .zip(vectors.iter_mut())
