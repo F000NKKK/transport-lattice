@@ -396,7 +396,7 @@ fn udp_batch_receive_benchmark() -> std::io::Result<()> {
         let sender = UdpSocket::bind(address)?;
         sender.connect(receiver.local_addr()?)?;
         for size in [64, 512, 1200] {
-            for batch in [8, 32, 64] {
+            for batch in [1, 3, 8, 9, 17, 32, 33, 64] {
                 let packets: Vec<Vec<u8>> =
                     (0..batch).map(|index| vec![index as u8; size]).collect();
                 let mut buffers = vec![vec![0; size]; batch];
@@ -439,11 +439,11 @@ fn udp_batch_receive_benchmark() -> std::io::Result<()> {
                                         &mut owned[offset..],
                                     )?,
                                     _ => match batch {
-                                        8 => recv_batch_baseline::<8, _>(
+                                        0..=8 => recv_batch_baseline::<8, _>(
                                             &receiver,
                                             &mut owned[offset..],
                                         )?,
-                                        32 => recv_batch_baseline::<32, _>(
+                                        9..=32 => recv_batch_baseline::<32, _>(
                                             &receiver,
                                             &mut owned[offset..],
                                         )?,

@@ -76,7 +76,7 @@ jobs:
           set -o pipefail
           cargo test --release -p transport-lattice-backend-linux udp_batch_receive_benchmark -- --ignored --nocapture 2>&1 | tee udp-linux-receive.log
           grep -E '^(family,payload_bytes,|127\.0\.0\.1:0,|\[::1\]:0,)' udp-linux-receive.log > udp-linux-receive.csv
-          test "$(wc -l < udp-linux-receive.csv)" -eq 73
+          test "$(wc -l < udp-linux-receive.csv)" -eq 193
       - uses: actions/upload-artifact@v4
         if: always()
         with:
