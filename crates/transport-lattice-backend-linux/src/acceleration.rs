@@ -354,7 +354,7 @@ fn udp_batch_receive_benchmark() -> std::io::Result<()> {
         let sender = UdpSocket::bind(address)?;
         sender.connect(receiver.local_addr()?)?;
         for size in [64, 512, 1200] {
-            for batch in [1, 3, 8, 9, 17, 32, 33, 64] {
+            for batch in [1, 2, 3, 4, 5, 8, 9, 17, 32, 33, 64] {
                 let packets: Vec<Vec<u8>> =
                     (0..batch).map(|index| vec![index as u8; size]).collect();
                 let mut buffers = vec![vec![0; size]; batch];
@@ -441,7 +441,7 @@ fn udp_batch_send_benchmark() -> io::Result<()> {
         sender.connect(receiver.local_addr()?)?;
         sender.set_nonblocking(true)?;
         for size in [64, 512, 1200] {
-            for batch in [1, 3, 8, 9, 17, 32, 33, 64] {
+            for batch in [1, 2, 3, 4, 5, 8, 9, 17, 32, 33, 64] {
                 let packets: Vec<Vec<u8>> =
                     (0..batch).map(|index| vec![index as u8; size]).collect();
                 let slices: Vec<_> = packets.iter().map(Vec::as_slice).collect();
