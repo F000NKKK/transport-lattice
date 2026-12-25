@@ -92,7 +92,8 @@ pub(super) fn send_batch_linux(socket: &StdUdpSocket, packets: &[&[u8]]) -> io::
         2 => send_batch_sized::<2>(socket, packets),
         3..=4 => send_batch_sized::<4>(socket, packets),
         5..=8 => send_batch_sized::<8>(socket, packets),
-        9..=32 => send_batch_sized::<32>(socket, packets),
+        9..=16 => send_batch_sized::<16>(socket, packets),
+        17..=32 => send_batch_sized::<32>(socket, packets),
         _ => send_batch_sized::<64>(socket, packets),
     }
 }
@@ -232,7 +233,8 @@ impl transport_lattice_backend_native::acceleration::UdpAcceleration for LinuxUd
             2 => recv_batch_sized::<2, _>(socket, slots),
             3..=4 => recv_batch_sized::<4, _>(socket, slots),
             5..=8 => recv_batch_sized::<8, _>(socket, slots),
-            9..=32 => recv_batch_sized::<32, _>(socket, slots),
+            9..=16 => recv_batch_sized::<16, _>(socket, slots),
+            17..=32 => recv_batch_sized::<32, _>(socket, slots),
             _ => recv_batch_sized::<64, _>(socket, slots),
         }
     }
@@ -247,7 +249,8 @@ impl transport_lattice_backend_native::acceleration::UdpAcceleration for LinuxUd
             2 => recv_batch_sized::<2, _>(socket, slots),
             3..=4 => recv_batch_sized::<4, _>(socket, slots),
             5..=8 => recv_batch_sized::<8, _>(socket, slots),
-            9..=32 => recv_batch_sized::<32, _>(socket, slots),
+            9..=16 => recv_batch_sized::<16, _>(socket, slots),
+            17..=32 => recv_batch_sized::<32, _>(socket, slots),
             _ => recv_batch_sized::<64, _>(socket, slots),
         }
     }
@@ -357,7 +360,7 @@ fn udp_batch_receive_benchmark() -> std::io::Result<()> {
         let sender = UdpSocket::bind(address)?;
         sender.connect(receiver.local_addr()?)?;
         for size in [64, 512, 1200] {
-            for batch in [1, 2, 3, 4, 5, 8, 9, 17, 32, 33, 64] {
+            for batch in [1, 2, 3, 4, 5, 8, 9, 16, 17, 32, 33, 64] {
                 let packets: Vec<Vec<u8>> =
                     (0..batch).map(|index| vec![index as u8; size]).collect();
                 let mut buffers = vec![vec![0; size]; batch];
@@ -444,7 +447,7 @@ fn udp_batch_send_benchmark() -> io::Result<()> {
         sender.connect(receiver.local_addr()?)?;
         sender.set_nonblocking(true)?;
         for size in [64, 512, 1200] {
-            for batch in [1, 2, 3, 4, 5, 8, 9, 17, 32, 33, 64] {
+            for batch in [1, 2, 3, 4, 5, 8, 9, 16, 17, 32, 33, 64] {
                 let packets: Vec<Vec<u8>> =
                     (0..batch).map(|index| vec![index as u8; size]).collect();
                 let slices: Vec<_> = packets.iter().map(Vec::as_slice).collect();
