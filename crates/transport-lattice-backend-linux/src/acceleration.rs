@@ -74,6 +74,9 @@ pub(super) fn recv_gro_linux(
             return Err(io::ErrorKind::InvalidData.into());
         }
         let len = result as usize;
+        if len > buffer.len() || msg.msg_controllen > mem::size_of_val(&control) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
         let mut segment_size = None;
         let mut header = libc::CMSG_FIRSTHDR(&msg);
         while !header.is_null() {
@@ -85,7 +88,9 @@ pub(super) fn recv_gro_linux(
                 if size <= 0 || size as usize > len {
                     return Err(io::ErrorKind::InvalidData.into());
                 }
-                segment_size = Some(size as usize);
+                if segment_size.replace(size as usize).is_some() {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
             }
             header = libc::CMSG_NXTHDR(&msg, header);
         }
