@@ -2,6 +2,13 @@
 use std::{io, net::UdpSocket as StdUdpSocket};
 use transport_lattice_platform::acceleration::CoalescedDatagrams;
 
+// Linux CMSG_ALIGN rounds the header and payload separately to sizeof(size_t).
+const fn ancillary_words(payload_bytes: usize) -> usize {
+    let alignment = std::mem::size_of::<usize>();
+    std::mem::size_of::<libc::cmsghdr>().div_ceil(alignment)
+        + payload_bytes.div_ceil(alignment)
+}
+
 pub(crate) fn send_segmented_linux(
     socket: &StdUdpSocket,
     data: &[u8],
@@ -11,12 +18,8 @@ pub(crate) fn send_segmented_linux(
 
     // cmsghdr alignment is required by CMSG_FIRSTHDR and CMSG_DATA.
     // CMSG_SPACE includes alignment padding for the UDP_SEGMENT u16.
-    // Linux CMSG_ALIGN rounds both the header and payload to sizeof(size_t).
-    const ALIGN: usize = std::mem::size_of::<usize>();
-    const HEADER_WORDS: usize = std::mem::size_of::<libc::cmsghdr>().div_ceil(ALIGN);
-    const PAYLOAD_WORDS: usize = std::mem::size_of::<u16>().div_ceil(ALIGN);
-    const CONTROL_BYTES: usize = (HEADER_WORDS + PAYLOAD_WORDS) * ALIGN;
-    const CONTROL_WORDS: usize = HEADER_WORDS + PAYLOAD_WORDS;
+    const CONTROL_WORDS: usize = ancillary_words(std::mem::size_of::<u16>());
+    const CONTROL_BYTES: usize = CONTROL_WORDS * std::mem::size_of::<usize>();
     let mut control = [0usize; CONTROL_WORDS];
     debug_assert_eq!(CONTROL_BYTES, unsafe {
         libc::CMSG_SPACE(mem::size_of::<u16>() as u32) as usize
@@ -58,11 +61,11 @@ pub(crate) fn send_segmented_linux(
 fn udp_segment_control_alignment_matches_libc() {
     use std::mem::size_of;
     let alignment = size_of::<usize>();
-    let words = size_of::<libc::cmsghdr>().div_ceil(alignment)
-        + size_of::<u16>().div_ceil(alignment);
-    assert_eq!(words * alignment, unsafe {
-        libc::CMSG_SPACE(size_of::<u16>() as u32) as usize
-    });
+    for payload in [0, 1, size_of::<u16>(), size_of::<libc::c_int>(), 8, 16, 32] {
+        assert_eq!(ancillary_words(payload) * alignment, unsafe {
+            libc::CMSG_SPACE(payload as u32) as usize
+        });
+    }
 }
 
 pub(super) fn recv_gro_linux(
