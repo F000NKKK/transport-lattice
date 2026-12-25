@@ -132,6 +132,13 @@ jobs:
           cargo test --release -p transport-lattice-backend-darwin udp_batch_benchmark -- --ignored --nocapture | tee udp-darwin.log
           grep -E '^(family,payload_bytes,|127\.0\.0\.1:0,|\[::1\]:0,)' udp-darwin.log > udp-darwin.csv
           test "$(wc -l < udp-darwin.csv)" -eq 25
+      - name: Compare ordinary borrowed and owned UDP receive
+        if: always()
+        run: |
+          set -o pipefail
+          cargo test --release -p transport-lattice-backend-darwin udp_batch_receive_benchmark -- --ignored --nocapture 2>&1 | tee udp-darwin-receive.log
+          grep -E '^(family,payload_bytes,|127\.0\.0\.1:0,|\[::1\]:0,)' udp-darwin-receive.log > udp-darwin-receive.csv
+          test "$(wc -l < udp-darwin-receive.csv)" -eq 37
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -140,6 +147,8 @@ jobs:
             udp-darwin.csv
             udp-darwin.log
             darwin-abi.log
+            udp-darwin-receive.csv
+            udp-darwin-receive.log
   tcp-receive:
     strategy:
       fail-fast: false
