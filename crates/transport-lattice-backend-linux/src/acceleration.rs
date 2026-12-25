@@ -332,33 +332,32 @@ fn recv_batch_sized<const LIMIT: usize, S: BatchSlot>(
     // SAFETY: zero initializes unused C message fields. Each iovec
     // borrows a distinct caller-owned buffer for the syscall duration.
     unsafe {
-        let mut vectors = [libc::iovec {
-            iov_base: std::ptr::null_mut(),
-            iov_len: 0,
-        }; LIMIT];
-        let mut messages = [libc::mmsghdr {
+        let mut vectors: [libc::iovec; LIMIT] = std::array::from_fn(|index| {
+            if let Some(slot) = slots.get_mut(index) {
+                let buffer = slot.writable();
+                libc::iovec {
+                    iov_base: buffer.as_mut_ptr().cast(),
+                    iov_len: buffer.len(),
+                }
+            } else {
+                libc::iovec {
+                    iov_base: std::ptr::null_mut(),
+                    iov_len: 0,
+                }
+            }
+        });
+        let mut messages: [libc::mmsghdr; LIMIT] = std::array::from_fn(|index| libc::mmsghdr {
             msg_hdr: libc::msghdr {
                 msg_name: std::ptr::null_mut(),
                 msg_namelen: 0,
-                msg_iov: std::ptr::null_mut(),
-                msg_iovlen: 0,
+                msg_iov: &mut vectors[index],
+                msg_iovlen: 1,
                 msg_control: std::ptr::null_mut(),
                 msg_controllen: 0,
                 msg_flags: 0,
             },
             msg_len: 0,
-        }; LIMIT];
-        for ((slot, vector), message) in slots[..count]
-            .iter_mut()
-            .zip(vectors.iter_mut())
-            .zip(messages.iter_mut())
-        {
-            let buffer = slot.writable();
-            vector.iov_base = buffer.as_mut_ptr().cast();
-            vector.iov_len = buffer.len();
-            message.msg_hdr.msg_iov = vector;
-            message.msg_hdr.msg_iovlen = 1;
-        }
+        });
         let received = libc::recvmmsg(
             socket.as_raw_fd(),
             messages.as_mut_ptr(),
