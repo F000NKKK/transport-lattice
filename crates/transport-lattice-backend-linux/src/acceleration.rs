@@ -86,7 +86,7 @@ pub(super) fn recv_gro_linux(
 }
 
 #[inline]
-fn batch_message(vector: &mut libc::iovec) -> libc::mmsghdr {
+fn batch_message(vector: *mut libc::iovec) -> libc::mmsghdr {
     libc::mmsghdr {
         msg_hdr: libc::msghdr {
             msg_name: std::ptr::null_mut(),
@@ -107,10 +107,7 @@ fn batch_messages<const LIMIT: usize>(
     vectors: &mut [libc::iovec; LIMIT],
 ) -> [libc::mmsghdr; LIMIT] {
     let base = vectors.as_mut_ptr();
-    std::array::from_fn(|index| {
-        // SAFETY: from_fn visits each index in 0..LIMIT exactly once.
-        batch_message(unsafe { &mut *base.add(index) })
-    })
+    std::array::from_fn(|index| batch_message(base.wrapping_add(index)))
 }
 
 pub(super) fn send_batch_linux(socket: &StdUdpSocket, packets: &[&[u8]]) -> io::Result<usize> {
