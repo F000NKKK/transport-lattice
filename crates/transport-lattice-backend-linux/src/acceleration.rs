@@ -473,7 +473,9 @@ fn udp_batch_receive_benchmark() -> std::io::Result<()> {
                         sample[mode] = elapsed.as_secs_f64() * 1e9 / (500 * batch) as f64;
                     }
                 }
-                for (mode, name) in ["ordinary", "borrowed", "owned", "baseline"].iter().enumerate()
+                for (mode, name) in ["ordinary", "borrowed", "owned", "baseline"]
+                    .iter()
+                    .enumerate()
                 {
                     let mut values = samples.map(|sample| sample[mode]);
                     values.sort_by(f64::total_cmp);
