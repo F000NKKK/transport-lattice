@@ -473,7 +473,10 @@ fn udp_batch_receive_benchmark() -> std::io::Result<()> {
                 {
                     let mut values = samples.map(|sample| sample[mode]);
                     values.sort_by(f64::total_cmp);
-                    println!("{address},{size},{batch},{name},{:.3}", (values[3] + values[4]) / 2.0);
+                    println!(
+                        "{address},{size},{batch},{name},{:.3}",
+                        (values[3] + values[4]) / 2.0
+                    );
                 }
             }
         }
