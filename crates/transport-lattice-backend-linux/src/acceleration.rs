@@ -208,8 +208,9 @@ fn send_batch_sized<const LIMIT: usize>(
     // into an immutable caller buffer, and sendmmsg reads only these bytes.
     // The kernel writes message lengths into the local message array.
     unsafe {
-        let mut vectors: [libc::iovec; LIMIT] = std::array::from_fn(|index| {
-            if let Some(packet) = packets.get(index) {
+        let mut packet_iter = packets[..count].iter();
+        let mut vectors: [libc::iovec; LIMIT] = std::array::from_fn(|_| {
+            if let Some(packet) = packet_iter.next() {
                 libc::iovec {
                     iov_base: packet.as_ptr().cast_mut().cast(),
                     iov_len: packet.len(),
