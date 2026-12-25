@@ -9,8 +9,7 @@ const UDP_GRO: libc::c_int = 104;
 // Linux CMSG_ALIGN rounds the header and payload separately to sizeof(size_t).
 const fn ancillary_words(payload_bytes: usize) -> usize {
     let alignment = std::mem::size_of::<usize>();
-    std::mem::size_of::<libc::cmsghdr>().div_ceil(alignment)
-        + payload_bytes.div_ceil(alignment)
+    std::mem::size_of::<libc::cmsghdr>().div_ceil(alignment) + payload_bytes.div_ceil(alignment)
 }
 
 pub(crate) fn send_segmented_linux(
@@ -253,10 +252,12 @@ fn send_batch_sized<const LIMIT: usize>(
             let sent = result as usize;
             // Linux UDP sends are atomic. Keep the per-message invariant check
             // in debug builds without adding a second pass to the release path.
-            debug_assert!(messages[..sent]
-                .iter()
-                .zip(&packets[..sent])
-                .all(|(message, packet)| message.msg_len as usize == packet.len()));
+            debug_assert!(
+                messages[..sent]
+                    .iter()
+                    .zip(&packets[..sent])
+                    .all(|(message, packet)| message.msg_len as usize == packet.len())
+            );
             Ok(sent)
         }
     }
