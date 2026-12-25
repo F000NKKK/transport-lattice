@@ -439,9 +439,18 @@ fn udp_batch_receive_benchmark() -> std::io::Result<()> {
                                         &mut owned[offset..],
                                     )?,
                                     _ => match batch {
-                                        8 => recv_batch_baseline::<8, _>(&receiver, &mut owned[offset..])?,
-                                        32 => recv_batch_baseline::<32, _>(&receiver, &mut owned[offset..])?,
-                                        _ => recv_batch_baseline::<64, _>(&receiver, &mut owned[offset..])?,
+                                        8 => recv_batch_baseline::<8, _>(
+                                            &receiver,
+                                            &mut owned[offset..],
+                                        )?,
+                                        32 => recv_batch_baseline::<32, _>(
+                                            &receiver,
+                                            &mut owned[offset..],
+                                        )?,
+                                        _ => recv_batch_baseline::<64, _>(
+                                            &receiver,
+                                            &mut owned[offset..],
+                                        )?,
                                     },
                                 };
                                 if count == 0 {
@@ -464,7 +473,8 @@ fn udp_batch_receive_benchmark() -> std::io::Result<()> {
                         sample[mode] = elapsed.as_secs_f64() * 1e9 / (500 * batch) as f64;
                     }
                 }
-                for (mode, name) in ["ordinary", "borrowed", "owned", "baseline"].iter().enumerate() {
+                for (mode, name) in ["ordinary", "borrowed", "owned", "baseline"].iter().enumerate()
+                {
                     let mut values = samples.map(|sample| sample[mode]);
                     values.sort_by(f64::total_cmp);
                     println!("{address},{size},{batch},{name},{:.3}", values[2]);
