@@ -89,7 +89,8 @@ pub(super) fn send_batch_linux(socket: &StdUdpSocket, packets: &[&[u8]]) -> io::
     match packets.len() {
         0 => Ok(0),
         1 => send_batch_sized::<1>(socket, packets),
-        2..=8 => send_batch_sized::<8>(socket, packets),
+        2..=4 => send_batch_sized::<4>(socket, packets),
+        5..=8 => send_batch_sized::<8>(socket, packets),
         9..=32 => send_batch_sized::<32>(socket, packets),
         _ => send_batch_sized::<64>(socket, packets),
     }
@@ -227,7 +228,8 @@ impl transport_lattice_backend_native::acceleration::UdpAcceleration for LinuxUd
         match slots.len() {
             0 => Ok(0),
             1 => recv_batch_sized::<1, _>(socket, slots),
-            2..=8 => recv_batch_sized::<8, _>(socket, slots),
+            2..=4 => recv_batch_sized::<4, _>(socket, slots),
+            5..=8 => recv_batch_sized::<8, _>(socket, slots),
             9..=32 => recv_batch_sized::<32, _>(socket, slots),
             _ => recv_batch_sized::<64, _>(socket, slots),
         }
@@ -240,7 +242,8 @@ impl transport_lattice_backend_native::acceleration::UdpAcceleration for LinuxUd
         match slots.len() {
             0 => Ok(0),
             1 => recv_batch_sized::<1, _>(socket, slots),
-            2..=8 => recv_batch_sized::<8, _>(socket, slots),
+            2..=4 => recv_batch_sized::<4, _>(socket, slots),
+            5..=8 => recv_batch_sized::<8, _>(socket, slots),
             9..=32 => recv_batch_sized::<32, _>(socket, slots),
             _ => recv_batch_sized::<64, _>(socket, slots),
         }
