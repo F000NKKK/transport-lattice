@@ -381,3 +381,73 @@ fn udp_singleton_batch_preserves_metadata_on_would_block() -> std::io::Result<()
     }
     Ok(())
 }
+
+#[test]
+fn udp_batch_partial_receive_preserves_unused_slots() -> std::io::Result<()> {
+    use crate::LinuxUdpAcceleration;
+    use std::{io::ErrorKind, net::UdpSocket};
+    use transport_lattice_backend_native::acceleration::UdpAcceleration;
+    use transport_lattice_platform::acceleration::{OwnedReceiveSlot, ReceiveSlot};
+
+    for address in ["127.0.0.1:0", "[::1]:0"] {
+        let sender = UdpSocket::bind(address)?;
+        let receiver = UdpSocket::bind(address)?;
+        sender.connect(receiver.local_addr()?)?;
+        receiver.connect(sender.local_addr()?)?;
+        for capacity in [2, 3, 4, 5, 8, 9, 32, 33, 64] {
+            let packets: [&[u8]; 2] = [b"", b"oversized"];
+            let mut storage = vec![[0xa5; 4]; capacity];
+            let mut borrowed: Vec<_> = storage
+                .iter_mut()
+                .map(|buffer| ReceiveSlot {
+                    buffer,
+                    len: usize::MAX,
+                    truncated: false,
+                })
+                .collect();
+            let mut owned: Vec<_> = (0..capacity)
+                .map(|_| OwnedReceiveSlot::from_storage(vec![0xa5; 8], 4))
+                .collect::<std::io::Result<_>>()?;
+
+            assert_eq!(LinuxUdpAcceleration::send_batch(&sender, &packets)?, 2);
+            assert_eq!(
+                LinuxUdpAcceleration::recv_batch(&receiver, &mut borrowed)?,
+                2
+            );
+            assert_eq!(borrowed[0].len, 0);
+            assert!(!borrowed[0].truncated);
+            assert_eq!(borrowed[1].len, 4);
+            assert!(borrowed[1].truncated);
+            assert_eq!(borrowed[1].buffer, b"over");
+            assert_eq!(
+                LinuxUdpAcceleration::recv_batch(&receiver, &mut borrowed[2..])
+                    .unwrap_or_else(|error| {
+                        assert_eq!(error.kind(), ErrorKind::WouldBlock);
+                        0
+                    }),
+                0
+            );
+            for slot in &borrowed[2..] {
+                assert_eq!(slot.len, usize::MAX);
+                assert!(!slot.truncated);
+                assert_eq!(slot.buffer, &[0xa5; 4]);
+            }
+
+            assert_eq!(LinuxUdpAcceleration::send_batch(&sender, &packets)?, 2);
+            assert_eq!(
+                LinuxUdpAcceleration::recv_owned_batch(&receiver, &mut owned)?,
+                2
+            );
+            assert_eq!(owned[0].len, 0);
+            assert!(!owned[0].truncated);
+            assert_eq!(owned[1].payload(), b"over");
+            assert!(owned[1].truncated);
+            for slot in &mut owned[2..] {
+                assert_eq!(slot.len, usize::MAX);
+                assert!(!slot.truncated);
+                assert_eq!(slot.storage_mut(), &[0xa5; 8]);
+            }
+        }
+    }
+    Ok(())
+}
