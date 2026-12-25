@@ -10,7 +10,11 @@ pub(crate) fn send_segmented_linux(
     use std::{mem, os::fd::AsRawFd, ptr};
 
     // cmsghdr alignment is required by CMSG_FIRSTHDR and CMSG_DATA.
-    let mut control = [0usize; 8];
+    // CMSG_SPACE includes alignment padding for the UDP_SEGMENT u16.
+    const CONTROL_BYTES: usize =
+        unsafe { libc::CMSG_SPACE(std::mem::size_of::<u16>() as u32) as usize };
+    const CONTROL_WORDS: usize = CONTROL_BYTES.div_ceil(std::mem::size_of::<usize>());
+    let mut control = [0usize; CONTROL_WORDS];
     let mut iov = libc::iovec {
         iov_base: data.as_ptr().cast_mut().cast(),
         iov_len: data.len(),
@@ -24,7 +28,7 @@ pub(crate) fn send_segmented_linux(
             msg_iov: &mut iov,
             msg_iovlen: 1,
             msg_control: control.as_mut_ptr().cast(),
-            msg_controllen: libc::CMSG_SPACE(mem::size_of::<u16>() as u32) as _,
+            msg_controllen: CONTROL_BYTES as _,
             msg_flags: 0,
         };
         let header = libc::CMSG_FIRSTHDR(&msg);
