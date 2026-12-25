@@ -88,7 +88,8 @@ pub(super) fn recv_gro_linux(
 pub(super) fn send_batch_linux(socket: &StdUdpSocket, packets: &[&[u8]]) -> io::Result<usize> {
     match packets.len() {
         0 => Ok(0),
-        1..=8 => send_batch_sized::<8>(socket, packets),
+        1 => send_batch_sized::<1>(socket, packets),
+        2..=8 => send_batch_sized::<8>(socket, packets),
         9..=32 => send_batch_sized::<32>(socket, packets),
         _ => send_batch_sized::<64>(socket, packets),
     }
