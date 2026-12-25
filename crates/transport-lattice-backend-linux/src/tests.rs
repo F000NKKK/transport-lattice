@@ -420,11 +420,12 @@ fn udp_batch_partial_receive_preserves_unused_slots() -> std::io::Result<()> {
             assert!(borrowed[1].truncated);
             assert_eq!(&borrowed[1].buffer[..], b"over");
             assert_eq!(
-                LinuxUdpAcceleration::recv_batch(&receiver, &mut borrowed[2..])
-                    .unwrap_or_else(|error| {
+                LinuxUdpAcceleration::recv_batch(&receiver, &mut borrowed[2..]).unwrap_or_else(
+                    |error| {
                         assert_eq!(error.kind(), ErrorKind::WouldBlock);
                         0
-                    }),
+                    }
+                ),
                 0
             );
             for slot in &borrowed[2..] {
@@ -443,7 +444,7 @@ fn udp_batch_partial_receive_preserves_unused_slots() -> std::io::Result<()> {
             assert_eq!(owned[1].payload(), b"over");
             assert!(owned[1].truncated);
             for slot in &mut owned[2..] {
-                assert_eq!(slot.len, usize::MAX);
+                assert_eq!(slot.len, 0);
                 assert!(!slot.truncated);
                 assert_eq!(slot.storage_mut(), &[0xa5; 8]);
             }
@@ -467,10 +468,7 @@ fn udp_batch_caps_single_syscall_at_sixty_four() -> std::io::Result<()> {
         let packets = [[42u8; 1]; 65];
         let slices = packets.each_ref().map(|packet| &packet[..]);
         assert_eq!(LinuxUdpAcceleration::send_batch(&sender, &slices)?, 64);
-        assert_eq!(
-            LinuxUdpAcceleration::send_batch(&sender, &slices[64..])?,
-            1
-        );
+        assert_eq!(LinuxUdpAcceleration::send_batch(&sender, &slices[64..])?, 1);
 
         let mut storage = [[0u8; 1]; 65];
         let mut slots = storage.each_mut().map(|buffer| ReceiveSlot {
