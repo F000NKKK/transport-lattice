@@ -129,6 +129,8 @@ fn send_batch_sized<const LIMIT: usize>(
         );
         if result < 0 {
             Err(io::Error::last_os_error())
+        } else if result as usize > count {
+            Err(io::ErrorKind::InvalidData.into())
         } else {
             Ok(result as usize)
         }
