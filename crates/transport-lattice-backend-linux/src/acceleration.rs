@@ -233,7 +233,15 @@ fn send_batch_sized<const LIMIT: usize>(
         } else if result as usize > count {
             Err(io::ErrorKind::InvalidData.into())
         } else {
-            Ok(result as usize)
+            let sent = result as usize;
+            if messages[..sent]
+                .iter()
+                .zip(&packets[..sent])
+                .any(|(message, packet)| message.msg_len as usize != packet.len())
+            {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            Ok(sent)
         }
     }
 }
