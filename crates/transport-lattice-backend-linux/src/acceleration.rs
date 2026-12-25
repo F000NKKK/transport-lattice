@@ -275,6 +275,7 @@ pub(super) fn udp_option_supported(socket: &StdUdpSocket, option: libc::c_int) -
             (&mut value as *mut libc::c_int).cast(),
             &mut len,
         ) == 0
+            && len as usize == mem::size_of::<libc::c_int>()
     }
 }
 
