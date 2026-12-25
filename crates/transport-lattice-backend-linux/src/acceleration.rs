@@ -15,14 +15,18 @@ pub(crate) fn send_segmented_linux(
         iov_base: data.as_ptr().cast_mut().cast(),
         iov_len: data.len(),
     };
-    // SAFETY: msghdr is a C structure whose zero representation initializes
-    // unused pointers and lengths. All referenced buffers live through sendmsg.
+    // SAFETY: all message fields are initialized and referenced buffers
+    // remain live through sendmsg.
     unsafe {
-        let mut msg: libc::msghdr = mem::zeroed();
-        msg.msg_iov = &mut iov;
-        msg.msg_iovlen = 1;
-        msg.msg_control = control.as_mut_ptr().cast();
-        msg.msg_controllen = libc::CMSG_SPACE(mem::size_of::<u16>() as u32) as _;
+        let msg = libc::msghdr {
+            msg_name: ptr::null_mut(),
+            msg_namelen: 0,
+            msg_iov: &mut iov,
+            msg_iovlen: 1,
+            msg_control: control.as_mut_ptr().cast(),
+            msg_controllen: libc::CMSG_SPACE(mem::size_of::<u16>() as u32) as _,
+            msg_flags: 0,
+        };
         let header = libc::CMSG_FIRSTHDR(&msg);
         if header.is_null() {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -53,11 +57,15 @@ pub(super) fn recv_gro_linux(
     // SAFETY: all message pointers reference live writable storage; ancillary
     // headers are traversed with libc helpers and their payload length checked.
     unsafe {
-        let mut msg: libc::msghdr = mem::zeroed();
-        msg.msg_iov = &mut iov;
-        msg.msg_iovlen = 1;
-        msg.msg_control = control.as_mut_ptr().cast();
-        msg.msg_controllen = mem::size_of_val(&control) as _;
+        let mut msg = libc::msghdr {
+            msg_name: ptr::null_mut(),
+            msg_namelen: 0,
+            msg_iov: &mut iov,
+            msg_iovlen: 1,
+            msg_control: control.as_mut_ptr().cast(),
+            msg_controllen: mem::size_of_val(&control) as _,
+            msg_flags: 0,
+        };
         let result = libc::recvmsg(socket.as_raw_fd(), &mut msg, libc::MSG_DONTWAIT);
         if result < 0 {
             return Err(io::Error::last_os_error());
