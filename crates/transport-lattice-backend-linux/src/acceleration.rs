@@ -345,7 +345,10 @@ fn recv_batch_sized<const LIMIT: usize, S: BatchSlot>(
         if received as usize > count {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        for (slot, message) in slots.iter_mut().zip(&messages).take(received as usize) {
+        for (slot, message) in slots[..received as usize]
+            .iter_mut()
+            .zip(&messages[..received as usize])
+        {
             slot.complete(
                 message.msg_len as usize,
                 message.msg_hdr.msg_flags & libc::MSG_TRUNC != 0,
