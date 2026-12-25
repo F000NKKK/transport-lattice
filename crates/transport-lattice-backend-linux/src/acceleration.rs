@@ -113,7 +113,10 @@ fn send_batch_sized<const LIMIT: usize>(
     // into an immutable caller buffer, and sendmmsg reads only these bytes.
     // The kernel writes message lengths into the local message array.
     unsafe {
-        let mut vectors: [libc::iovec; LIMIT] = mem::zeroed();
+        let mut vectors = [libc::iovec {
+            iov_base: std::ptr::null_mut(),
+            iov_len: 0,
+        }; LIMIT];
         let mut messages: [libc::mmsghdr; LIMIT] = mem::zeroed();
         for ((packet, vector), message) in packets[..count]
             .iter()
@@ -319,7 +322,10 @@ fn recv_batch_sized<const LIMIT: usize, S: BatchSlot>(
     // SAFETY: zero initializes unused C message fields. Each iovec
     // borrows a distinct caller-owned buffer for the syscall duration.
     unsafe {
-        let mut vectors: [libc::iovec; LIMIT] = mem::zeroed();
+        let mut vectors = [libc::iovec {
+            iov_base: std::ptr::null_mut(),
+            iov_len: 0,
+        }; LIMIT];
         let mut messages: [libc::mmsghdr; LIMIT] = mem::zeroed();
         for ((slot, vector), message) in slots[..count]
             .iter_mut()
