@@ -76,7 +76,10 @@ pub(super) fn recv_gro_linux(
     buffer: &mut [u8],
 ) -> io::Result<CoalescedDatagrams> {
     use std::{mem, os::fd::AsRawFd, ptr};
-    let mut control = [0usize; 16];
+    // Reserve room for GRO metadata and other enabled ancillary options.
+    // Keep the existing capacity: callers may configure the socket externally.
+    const CONTROL_WORDS: usize = 16;
+    let mut control = [0usize; CONTROL_WORDS];
     let mut iov = libc::iovec {
         iov_base: buffer.as_mut_ptr().cast(),
         iov_len: buffer.len(),
@@ -107,6 +110,15 @@ pub(super) fn recv_gro_linux(
         let mut segment_size = None;
         let mut header = libc::CMSG_FIRSTHDR(&msg);
         while !header.is_null() {
+            let offset = (header as usize).wrapping_sub(control.as_ptr() as usize);
+            let remaining = msg.msg_controllen.saturating_sub(offset);
+            if remaining < mem::size_of::<libc::cmsghdr>() {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            let header_len = (*header).cmsg_len as usize;
+            if header_len < mem::size_of::<libc::cmsghdr>() || header_len > remaining {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
             if (*header).cmsg_level == libc::IPPROTO_UDP && (*header).cmsg_type == 104 {
                 if (*header).cmsg_len < libc::CMSG_LEN(mem::size_of::<libc::c_int>() as u32) as _ {
                     return Err(io::ErrorKind::InvalidData.into());
