@@ -85,6 +85,22 @@ pub(super) fn recv_gro_linux(
     }
 }
 
+#[inline]
+fn batch_message(vector: &mut libc::iovec) -> libc::mmsghdr {
+    libc::mmsghdr {
+        msg_hdr: libc::msghdr {
+            msg_name: std::ptr::null_mut(),
+            msg_namelen: 0,
+            msg_iov: vector,
+            msg_iovlen: 1,
+            msg_control: std::ptr::null_mut(),
+            msg_controllen: 0,
+            msg_flags: 0,
+        },
+        msg_len: 0,
+    }
+}
+
 pub(super) fn send_batch_linux(socket: &StdUdpSocket, packets: &[&[u8]]) -> io::Result<usize> {
     match packets.len() {
         0 => Ok(0),
@@ -126,18 +142,8 @@ fn send_batch_sized<const LIMIT: usize>(
                 }
             }
         });
-        let mut messages: [libc::mmsghdr; LIMIT] = std::array::from_fn(|index| libc::mmsghdr {
-            msg_hdr: libc::msghdr {
-                msg_name: std::ptr::null_mut(),
-                msg_namelen: 0,
-                msg_iov: &mut vectors[index],
-                msg_iovlen: 1,
-                msg_control: std::ptr::null_mut(),
-                msg_controllen: 0,
-                msg_flags: 0,
-            },
-            msg_len: 0,
-        });
+        let mut messages: [libc::mmsghdr; LIMIT] =
+            std::array::from_fn(|index| batch_message(&mut vectors[index]));
         let result = libc::sendmmsg(
             socket.as_raw_fd(),
             messages.as_mut_ptr(),
@@ -346,18 +352,8 @@ fn recv_batch_sized<const LIMIT: usize, S: BatchSlot>(
                 }
             }
         });
-        let mut messages: [libc::mmsghdr; LIMIT] = std::array::from_fn(|index| libc::mmsghdr {
-            msg_hdr: libc::msghdr {
-                msg_name: std::ptr::null_mut(),
-                msg_namelen: 0,
-                msg_iov: &mut vectors[index],
-                msg_iovlen: 1,
-                msg_control: std::ptr::null_mut(),
-                msg_controllen: 0,
-                msg_flags: 0,
-            },
-            msg_len: 0,
-        });
+        let mut messages: [libc::mmsghdr; LIMIT] =
+            std::array::from_fn(|index| batch_message(&mut vectors[index]));
         let received = libc::recvmmsg(
             socket.as_raw_fd(),
             messages.as_mut_ptr(),
