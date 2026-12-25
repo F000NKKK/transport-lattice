@@ -282,53 +282,9 @@ impl BatchSlot for transport_lattice_platform::acceleration::OwnedReceiveSlot {
     }
 }
 
+// Keep descriptor storage in the selected specialization, not the dispatcher.
 #[inline(never)]
 fn recv_batch_sized<const LIMIT: usize, S: BatchSlot>(
-    socket: &StdUdpSocket,
-    slots: &mut [S],
-) -> io::Result<usize> {
-    use std::{mem, os::fd::AsRawFd};
-    let count = slots.len().min(LIMIT);
-    if count == 0 {
-        return Ok(0);
-    }
-    // SAFETY: zero initializes unused C message fields. Each iovec
-    // borrows a distinct caller-owned buffer for the syscall duration.
-    unsafe {
-        let mut vectors: [libc::iovec; LIMIT] = mem::zeroed();
-        let mut messages: [libc::mmsghdr; LIMIT] = mem::zeroed();
-        for (index, slot) in slots[..count].iter_mut().enumerate() {
-            let buffer = slot.writable();
-            vectors[index].iov_base = buffer.as_mut_ptr().cast();
-            vectors[index].iov_len = buffer.len();
-            messages[index].msg_hdr.msg_iov = &mut vectors[index];
-            messages[index].msg_hdr.msg_iovlen = 1;
-        }
-        let received = libc::recvmmsg(
-            socket.as_raw_fd(),
-            messages.as_mut_ptr(),
-            count as libc::c_uint,
-            libc::MSG_DONTWAIT,
-            std::ptr::null_mut(),
-        );
-        if received < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        if received as usize > count {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        for (slot, message) in slots.iter_mut().zip(&messages).take(received as usize) {
-            slot.complete(
-                message.msg_len as usize,
-                message.msg_hdr.msg_flags & libc::MSG_TRUNC != 0,
-            );
-        }
-        Ok(received as usize)
-    }
-}
-
-#[cfg(test)]
-fn recv_batch_baseline<const LIMIT: usize, S: BatchSlot>(
     socket: &StdUdpSocket,
     slots: &mut [S],
 ) -> io::Result<usize> {
@@ -405,10 +361,10 @@ fn udp_batch_receive_benchmark() -> std::io::Result<()> {
                 let mut owned: Vec<_> = (0..batch)
                     .map(|_| OwnedReceiveSlot::from_storage(vec![0; size], size))
                     .collect::<io::Result<_>>()?;
-                let mut samples = [[0.0; 4]; 8];
+                let mut samples = [[0.0; 3]; 5];
                 for (round, sample) in samples.iter_mut().enumerate() {
-                    for index in 0..4 {
-                        let mode = (round + index) % 4;
+                    for index in 0..3 {
+                        let mode = (round + index) % 3;
                         let mut elapsed = Duration::ZERO;
                         for _ in 0..500 {
                             for packet in &packets {
@@ -428,24 +384,10 @@ fn udp_batch_receive_benchmark() -> std::io::Result<()> {
                                         &receiver,
                                         &mut borrowed[offset..],
                                     )?,
-                                    2 => LinuxUdpAcceleration::recv_owned_batch(
+                                    _ => LinuxUdpAcceleration::recv_owned_batch(
                                         &receiver,
                                         &mut owned[offset..],
                                     )?,
-                                    _ => match batch - offset {
-                                        0..=8 => recv_batch_baseline::<8, _>(
-                                            &receiver,
-                                            &mut owned[offset..],
-                                        )?,
-                                        9..=32 => recv_batch_baseline::<32, _>(
-                                            &receiver,
-                                            &mut owned[offset..],
-                                        )?,
-                                        _ => recv_batch_baseline::<64, _>(
-                                            &receiver,
-                                            &mut owned[offset..],
-                                        )?,
-                                    },
                                 };
                                 if count == 0 {
                                     return Err(io::ErrorKind::InvalidData.into());
@@ -454,7 +396,7 @@ fn udp_batch_receive_benchmark() -> std::io::Result<()> {
                             }
                             elapsed += start.elapsed();
                             for (index, packet) in packets.iter().enumerate() {
-                                if mode >= 2 {
+                                if mode == 2 {
                                     assert_eq!(owned[index].payload(), packet);
                                     assert!(!owned[index].truncated);
                                 } else {
@@ -467,16 +409,10 @@ fn udp_batch_receive_benchmark() -> std::io::Result<()> {
                         sample[mode] = elapsed.as_secs_f64() * 1e9 / (500 * batch) as f64;
                     }
                 }
-                for (mode, name) in ["ordinary", "borrowed", "owned", "baseline"]
-                    .iter()
-                    .enumerate()
-                {
+                for (mode, name) in ["ordinary", "borrowed", "owned"].iter().enumerate() {
                     let mut values = samples.map(|sample| sample[mode]);
                     values.sort_by(f64::total_cmp);
-                    println!(
-                        "{address},{size},{batch},{name},{:.3}",
-                        (values[3] + values[4]) / 2.0
-                    );
+                    println!("{address},{size},{batch},{name},{:.3}", values[2]);
                 }
             }
         }
