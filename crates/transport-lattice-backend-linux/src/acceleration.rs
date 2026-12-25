@@ -113,32 +113,31 @@ fn send_batch_sized<const LIMIT: usize>(
     // into an immutable caller buffer, and sendmmsg reads only these bytes.
     // The kernel writes message lengths into the local message array.
     unsafe {
-        let mut vectors = [libc::iovec {
-            iov_base: std::ptr::null_mut(),
-            iov_len: 0,
-        }; LIMIT];
-        let mut messages = [libc::mmsghdr {
+        let mut vectors: [libc::iovec; LIMIT] = std::array::from_fn(|index| {
+            if let Some(packet) = packets.get(index) {
+                libc::iovec {
+                    iov_base: packet.as_ptr().cast_mut().cast(),
+                    iov_len: packet.len(),
+                }
+            } else {
+                libc::iovec {
+                    iov_base: std::ptr::null_mut(),
+                    iov_len: 0,
+                }
+            }
+        });
+        let mut messages: [libc::mmsghdr; LIMIT] = std::array::from_fn(|index| libc::mmsghdr {
             msg_hdr: libc::msghdr {
                 msg_name: std::ptr::null_mut(),
                 msg_namelen: 0,
-                msg_iov: std::ptr::null_mut(),
-                msg_iovlen: 0,
+                msg_iov: &mut vectors[index],
+                msg_iovlen: 1,
                 msg_control: std::ptr::null_mut(),
                 msg_controllen: 0,
                 msg_flags: 0,
             },
             msg_len: 0,
-        }; LIMIT];
-        for ((packet, vector), message) in packets[..count]
-            .iter()
-            .zip(vectors.iter_mut())
-            .zip(messages.iter_mut())
-        {
-            vector.iov_base = packet.as_ptr().cast_mut().cast();
-            vector.iov_len = packet.len();
-            message.msg_hdr.msg_iov = vector;
-            message.msg_hdr.msg_iovlen = 1;
-        }
+        });
         let result = libc::sendmmsg(
             socket.as_raw_fd(),
             messages.as_mut_ptr(),
