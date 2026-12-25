@@ -142,8 +142,9 @@ fn send_batch_sized<const LIMIT: usize>(
                 }
             }
         });
+        let mut vector_iter = vectors.iter_mut();
         let mut messages: [libc::mmsghdr; LIMIT] =
-            std::array::from_fn(|index| batch_message(&mut vectors[index]));
+            std::array::from_fn(|_| batch_message(vector_iter.next().unwrap()));
         let result = libc::sendmmsg(
             socket.as_raw_fd(),
             messages.as_mut_ptr(),
@@ -338,8 +339,9 @@ fn recv_batch_sized<const LIMIT: usize, S: BatchSlot>(
     // SAFETY: zero initializes unused C message fields. Each iovec
     // borrows a distinct caller-owned buffer for the syscall duration.
     unsafe {
-        let mut vectors: [libc::iovec; LIMIT] = std::array::from_fn(|index| {
-            if let Some(slot) = slots.get_mut(index) {
+        let mut slot_iter = slots[..count].iter_mut();
+        let mut vectors: [libc::iovec; LIMIT] = std::array::from_fn(|_| {
+            if let Some(slot) = slot_iter.next() {
                 let buffer = slot.writable();
                 libc::iovec {
                     iov_base: buffer.as_mut_ptr().cast(),
@@ -352,8 +354,9 @@ fn recv_batch_sized<const LIMIT: usize, S: BatchSlot>(
                 }
             }
         });
+        let mut vector_iter = vectors.iter_mut();
         let mut messages: [libc::mmsghdr; LIMIT] =
-            std::array::from_fn(|index| batch_message(&mut vectors[index]));
+            std::array::from_fn(|_| batch_message(vector_iter.next().unwrap()));
         let received = libc::recvmmsg(
             socket.as_raw_fd(),
             messages.as_mut_ptr(),
