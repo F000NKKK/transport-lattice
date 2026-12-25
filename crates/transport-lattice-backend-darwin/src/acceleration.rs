@@ -687,3 +687,90 @@ fn owned_receive_preserves_unfilled_slots() -> std::io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "loopback receive benchmark"]
+fn udp_batch_receive_benchmark() -> std::io::Result<()> {
+    use std::{
+        io,
+        net::UdpSocket,
+        time::{Duration, Instant},
+    };
+
+    if batch_symbols().1.is_none() {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    println!("family,payload_bytes,batch,mode,receive_ns_per_datagram");
+    for address in ["127.0.0.1:0", "[::1]:0"] {
+        let receiver = UdpSocket::bind(address)?;
+        receiver.set_read_timeout(Some(Duration::from_secs(2)))?;
+        let sender = UdpSocket::bind(address)?;
+        sender.connect(receiver.local_addr()?)?;
+        for size in [64, 512, 1200] {
+            for batch in [8, 32] {
+                let packets: Vec<Vec<u8>> =
+                    (0..batch).map(|index| vec![index as u8; size]).collect();
+                let mut buffers = vec![vec![0; size]; batch];
+                let mut borrowed: Vec<_> = buffers
+                    .iter_mut()
+                    .map(|buffer| ReceiveSlot {
+                        buffer,
+                        len: 0,
+                        truncated: false,
+                    })
+                    .collect();
+                let mut owned: Vec<_> = (0..batch)
+                    .map(|_| OwnedReceiveSlot::from_storage(vec![0; size + 1], size))
+                    .collect::<io::Result<_>>()?;
+                let mut samples = [[0.0; 3]; 5];
+                for (round, sample) in samples.iter_mut().enumerate() {
+                    for index in 0..3 {
+                        let mode = (round + index) % 3;
+                        let mut elapsed = Duration::ZERO;
+                        for _ in 0..500 {
+                            for packet in &packets {
+                                assert_eq!(sender.send(packet)?, size);
+                            }
+                            let start = Instant::now();
+                            let mut offset = 0;
+                            while offset < batch {
+                                let count = match mode {
+                                    0 => {
+                                        let slot = &mut borrowed[offset];
+                                        slot.len = receiver.recv(slot.buffer)?;
+                                        slot.truncated = false;
+                                        1
+                                    }
+                                    1 => recv_batch(&receiver, &mut borrowed[offset..])?,
+                                    _ => recv_padded_batch(&receiver, &mut owned[offset..])?,
+                                };
+                                if count == 0 {
+                                    return Err(io::ErrorKind::InvalidData.into());
+                                }
+                                offset += count;
+                            }
+                            elapsed += start.elapsed();
+                            for (index, packet) in packets.iter().enumerate() {
+                                if mode == 2 {
+                                    assert_eq!(owned[index].payload(), packet);
+                                    assert!(!owned[index].truncated);
+                                } else {
+                                    let slot = &borrowed[index];
+                                    assert_eq!(&slot.buffer[..slot.len], packet);
+                                    assert!(!slot.truncated);
+                                }
+                            }
+                        }
+                        sample[mode] = elapsed.as_secs_f64() * 1e9 / (500 * batch) as f64;
+                    }
+                }
+                for (mode, name) in ["ordinary", "borrowed", "owned"].iter().enumerate() {
+                    let mut values = samples.map(|sample| sample[mode]);
+                    values.sort_by(f64::total_cmp);
+                    println!("{address},{size},{batch},{name},{:.3}", values[2]);
+                }
+            }
+        }
+    }
+    Ok(())
+}
