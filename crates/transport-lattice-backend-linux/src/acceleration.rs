@@ -394,7 +394,7 @@ fn udp_batch_receive_benchmark() -> std::io::Result<()> {
     println!("family,payload_bytes,batch,mode,receive_ns_per_datagram");
     for address in ["127.0.0.1:0", "[::1]:0"] {
         let receiver = UdpSocket::bind(address)?;
-        receiver.set_read_timeout(Some(Duration::from_secs(2)))?;
+        receiver.set_nonblocking(true)?;
         let sender = UdpSocket::bind(address)?;
         sender.connect(receiver.local_addr()?)?;
         for size in [64, 512, 1200] {
@@ -441,7 +441,7 @@ fn udp_batch_receive_benchmark() -> std::io::Result<()> {
                                         &mut owned[offset..],
                                     )?,
                                 };
-                                if count == 0 {
+                                if count == 0 || count > batch - offset {
                                     return Err(io::ErrorKind::InvalidData.into());
                                 }
                                 offset += count;
