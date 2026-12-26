@@ -294,6 +294,7 @@ pub struct WindowsUdpAcceleration;
 
 impl transport_lattice_backend_native::acceleration::UdpAcceleration for WindowsUdpAcceleration {
     type CoalescedState = WindowsCoalescedState;
+    const STABLE_CONNECTED_PEER: bool = true;
 
     fn capabilities(socket: &UdpSocket) -> UdpCapabilities {
         let mut capabilities = UdpCapabilities::empty();

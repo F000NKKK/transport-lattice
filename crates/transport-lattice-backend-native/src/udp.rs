@@ -76,7 +76,7 @@ impl<D: UdpAcceleration> UdpConnect for NativeProvider<D> {
         socket.connect(remote)?;
         D::prepare_socket(&socket)?;
         let capabilities = D::capabilities(&socket);
-        let peer = if cfg!(target_os = "linux") && D::STABLE_CONNECTED_PEER {
+        let peer = if D::STABLE_CONNECTED_PEER {
             Some(socket.peer_addr()?)
         } else {
             None
@@ -323,7 +323,40 @@ impl<D: UdpAcceleration> transport_lattice_platform::acceleration::AcceleratedUd
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn connected_udp_cached_and_decoded_paths_agree() -> io::Result<()> {
+    for address in ["127.0.0.1:0", "[::1]:0"] {
+        let receiver = StdUdpSocket::bind(address)?;
+        let sender = StdUdpSocket::bind(address)?;
+        let peer = sender.local_addr()?;
+        receiver.connect(peer)?;
+        receiver.set_nonblocking(true)?;
+        sender.connect(receiver.local_addr()?)?;
+
+        for packet in [&b"abc"[..], &b"abcde"[..], &b""[..]] {
+            let capacity = 3;
+            for cached in [None, Some(peer)] {
+                let mut storage = [0xa5; 8];
+                assert_eq!(sender.send(packet)?, packet.len());
+                let received =
+                    recv_connected_datagram(&receiver, &mut storage[..capacity], cached)?;
+                assert_eq!(received.peer, peer);
+                assert_eq!(received.len, packet.len().min(capacity));
+                assert_eq!(received.truncated, packet.len() > capacity);
+                assert_eq!(&storage[..received.len], &packet[..received.len]);
+                assert_eq!(&storage[capacity..], &[0xa5; 5]);
+                assert_eq!(
+                    recv_connected_datagram(&receiver, &mut storage[..capacity], cached)
+                        .unwrap_err()
+                        .kind(),
+                    io::ErrorKind::WouldBlock
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "connected UDP receive benchmark"]
 fn connected_udp_receive_benchmark() {

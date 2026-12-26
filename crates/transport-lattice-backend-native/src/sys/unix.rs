@@ -169,25 +169,56 @@ pub(crate) fn recv_datagram(socket: &UdpSocket, buffer: &mut [u8]) -> io::Result
     message.msg_namelen = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
     message.msg_iov = &raw mut iov;
     message.msg_iovlen = 1;
-    let len = loop {
-        // SAFETY: the live socket and exclusive output buffers remain valid.
-        let result = unsafe { libc::recvmsg(socket.as_raw_fd(), &raw mut message, 0) };
-        if result >= 0 {
-            break result as usize;
-        }
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::Interrupted {
-            return Err(error);
-        }
-        message.msg_namelen = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
-        message.msg_flags = 0;
-    };
+    // SAFETY: all message pointers reference live exclusive output storage.
+    let len = unsafe { recv_message(socket, &mut message) }?;
     let peer = decode_address(&address, message.msg_namelen)?;
     Ok(ReceivedDatagram {
         peer,
         len: len.min(buffer.len()),
         truncated: message.msg_flags & libc::MSG_TRUNC != 0 || len > buffer.len(),
     })
+}
+
+// SAFETY: message must point to live writable buffers of the declared lengths.
+unsafe fn recv_message(socket: &UdpSocket, message: &mut libc::msghdr) -> io::Result<usize> {
+    let name_capacity = message.msg_namelen;
+    loop {
+        // SAFETY: the caller guarantees valid message storage.
+        let result = unsafe { libc::recvmsg(socket.as_raw_fd(), message, 0) };
+        if result >= 0 {
+            return Ok(result as usize);
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+        message.msg_namelen = name_capacity;
+        message.msg_flags = 0;
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn recv_connected_payload(
+    socket: &UdpSocket,
+    buffer: &mut [u8],
+) -> io::Result<(usize, bool)> {
+    let mut iov = libc::iovec {
+        iov_base: buffer.as_mut_ptr().cast(),
+        iov_len: buffer.len(),
+    };
+    // SAFETY: zero is a valid initial C msghdr representation, and all
+    // pointers passed to recvmsg remain live. No peer address is requested.
+    let mut message: libc::msghdr = unsafe { zeroed() };
+    message.msg_iov = &raw mut iov;
+    message.msg_iovlen = 1;
+    // Darwin reports truncation in the output flags, not by using Linux's
+    // input MSG_TRUNC convention.
+    // SAFETY: the message references the exclusive caller buffer.
+    let len = unsafe { recv_message(socket, &mut message) }?;
+    Ok((
+        len.min(buffer.len()),
+        message.msg_flags & libc::MSG_TRUNC != 0 || len > buffer.len(),
+    ))
 }
 
 fn decode_address(

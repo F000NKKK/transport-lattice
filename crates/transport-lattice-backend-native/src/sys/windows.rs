@@ -170,16 +170,7 @@ pub(crate) fn recv_datagram(socket: &UdpSocket, buffer: &mut [u8]) -> io::Result
             &raw mut address_len,
         )
     };
-    let (len, truncated) = if result >= 0 {
-        (result as usize, false)
-    } else {
-        let error = socket_error();
-        if error.raw_os_error() != Some(WSAEMSGSIZE) {
-            return Err(error);
-        }
-        // Winsock has copied the prefix and discarded the excess UDP bytes.
-        (capacity, true)
-    };
+    let (len, truncated) = udp_receive_result(result, capacity)?;
     let peer = address
         .decode(address_len)
         .or_else(|_| socket.peer_addr())?;
@@ -188,6 +179,41 @@ pub(crate) fn recv_datagram(socket: &UdpSocket, buffer: &mut [u8]) -> io::Result
         len,
         truncated,
     })
+}
+
+fn udp_receive_result(result: i32, capacity: usize) -> io::Result<(usize, bool)> {
+    if result >= 0 {
+        let len = result as usize;
+        if len > capacity {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        return Ok((len, false));
+    }
+    let error = socket_error();
+    if error.raw_os_error() == Some(WSAEMSGSIZE) {
+        // Winsock has copied the prefix and discarded the excess UDP bytes.
+        Ok((capacity, true))
+    } else {
+        Err(error)
+    }
+}
+
+pub(crate) fn recv_connected_payload(
+    socket: &UdpSocket,
+    buffer: &mut [u8],
+) -> io::Result<(usize, bool)> {
+    let capacity = buffer.len().min(i32::MAX as usize);
+    // SAFETY: the connected nonblocking socket and initialized output
+    // buffer remain valid throughout recv. No source address is requested.
+    let result = unsafe {
+        native_recv(
+            socket.as_raw_socket() as usize,
+            buffer.as_mut_ptr(),
+            capacity as i32,
+            0,
+        )
+    };
+    udp_receive_result(result, capacity)
 }
 
 pub(crate) fn recv_stream(

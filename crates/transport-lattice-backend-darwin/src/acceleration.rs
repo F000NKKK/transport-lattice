@@ -520,6 +520,7 @@ pub struct DarwinUdpAcceleration;
 
 impl transport_lattice_backend_native::acceleration::UdpAcceleration for DarwinUdpAcceleration {
     type CoalescedState = ();
+    const STABLE_CONNECTED_PEER: bool = true;
 
     const BATCH_RECEIVE_PADDING: usize = 1;
 

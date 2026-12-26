@@ -7,6 +7,12 @@ mod windows;
 pub(crate) use unix::configure_darwin;
 #[cfg(target_os = "linux")]
 pub use unix::recv_connected_payload_linux;
+#[cfg(target_os = "linux")]
+use unix::recv_connected_payload_linux as recv_connected_payload;
+#[cfg(target_os = "macos")]
+use unix::recv_connected_payload;
+#[cfg(windows)]
+use windows::recv_connected_payload;
 #[cfg(unix)]
 pub(crate) use unix::{connect, recv_datagram, recv_stream};
 #[cfg(windows)]
@@ -17,16 +23,18 @@ pub(crate) fn recv_connected_datagram(
     buffer: &mut [u8],
     peer: Option<std::net::SocketAddr>,
 ) -> std::io::Result<transport_lattice_platform::ReceivedDatagram> {
-    #[cfg(target_os = "linux")]
     if let Some(peer) = peer {
-        let (len, truncated) = recv_connected_payload_linux(socket, buffer)?;
+        // Preserve the established Winsock path for an empty destination.
+        #[cfg(windows)]
+        if buffer.is_empty() {
+            return recv_datagram(socket, buffer);
+        }
+        let (len, truncated) = recv_connected_payload(socket, buffer)?;
         return Ok(transport_lattice_platform::ReceivedDatagram {
             peer,
             len,
             truncated,
         });
     }
-    #[cfg(not(target_os = "linux"))]
-    let _ = peer;
     recv_datagram(socket, buffer)
 }
