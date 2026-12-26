@@ -382,6 +382,32 @@ jobs:
           path: |
             tcp-concurrency-rounds.csv
             tcp-concurrency-summary.csv
+  tcp-scale:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100"
+      - name: Measure 100 to 1000 concurrent TCP connections
+        run: |
+          set -o pipefail
+          ulimit -n 8192
+          rustc -vV
+          cargo run --release --manifest-path benchmarks/tokio-receive/Cargo.toml --bin tcp-scale | tee tcp-scale-rounds.csv
+          python benchmarks/tokio-receive/summarize_concurrency.py tcp-scale-rounds.csv tcp-scale-summary.csv --scale
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tcp-scale-${{ matrix.os }}
+          path: |
+            tcp-scale-rounds.csv
+            tcp-scale-summary.csv
   codegen:
     strategy:
       fail-fast: false

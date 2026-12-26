@@ -8,14 +8,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use async_lattice::{
-    executor::TaskSpawner,
-    io::{AsyncRead, write_all},
-    native::ThreadPool,
-};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use transport_lattice_backend_native::{NativeProvider, TcpConnection as NativeSocket};
+use async_lattice::{executor::TaskSpawner, native::ThreadPool};
+use transport_lattice_backend_native::NativeProvider;
 use transport_lattice_platform::{TcpBind, TcpListener};
+
+#[path = "../echo_support.rs"]
+mod echo_support;
+use echo_support::{native_echo, tokio_echo};
 
 const WARMUP: usize = 50;
 const MESSAGES: usize = 300;
@@ -88,19 +87,6 @@ fn clients(sockets: Vec<TcpStream>, size: usize) -> Measurement {
     }
 }
 
-async fn native_echo(mut socket: NativeSocket, size: usize) {
-    let mut buffer = Vec::with_capacity(size);
-    assert_eq!(buffer.capacity(), size);
-    for _ in 0..WARMUP + MESSAGES {
-        while buffer.len() < size {
-            assert_ne!(socket.read_append(&mut buffer).await.unwrap(), 0);
-        }
-        assert_eq!(buffer.len(), size);
-        write_all(&mut socket, &buffer).await.unwrap();
-        buffer.clear();
-    }
-}
-
 fn native_sample(count: usize, size: usize) -> Measurement {
     let owner = ThreadPool::new(NonZeroUsize::new(1).unwrap()).unwrap();
     let pool = owner.handle();
@@ -126,7 +112,7 @@ fn native_sample(count: usize, size: usize) -> Measurement {
         let socket = incoming.recv_timeout(DEADLINE).unwrap();
         let done = done.clone();
         worker.spawn_task(async move {
-            native_echo(socket, size).await;
+            native_echo(socket, size, WARMUP + MESSAGES).await;
             done.send(()).unwrap();
         });
     }
@@ -137,14 +123,6 @@ fn native_sample(count: usize, size: usize) -> Measurement {
     }
     owner.shutdown().unwrap();
     measurement
-}
-
-async fn tokio_echo(mut socket: tokio::net::TcpStream, size: usize) {
-    let mut buffer = vec![0; size];
-    for _ in 0..WARMUP + MESSAGES {
-        socket.read_exact(&mut buffer).await.unwrap();
-        socket.write_all(&buffer).await.unwrap();
-    }
 }
 
 fn tokio_sample(count: usize, size: usize) -> Measurement {
@@ -163,7 +141,7 @@ fn tokio_sample(count: usize, size: usize) -> Measurement {
                 for _ in 0..count {
                     let (socket, _) = listener.accept().await.unwrap();
                     socket.set_nodelay(true).unwrap();
-                    tasks.push(tokio::spawn(tokio_echo(socket, size)));
+                    tasks.push(tokio::spawn(tokio_echo(socket, size, WARMUP + MESSAGES)));
                     accepted.send(()).unwrap();
                 }
                 for task in tasks {

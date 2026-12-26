@@ -6,20 +6,17 @@ import statistics
 import sys
 from pathlib import Path
 
-CONNECTIONS = (1, 8, 32, 64)
 SIZES = (64, 1200)
-ROUNDS = range(6)
 MODES = ("lattice", "tokio")
-MESSAGES = 300
 FIELDS = ("connections", "payload_bytes", "round", "implementation",
           "completed", "elapsed_ns", "p50_ns", "p95_ns", "p99_ns")
 
 
-def summarize(source, output):
+def summarize(source, output, connections=(1, 8, 32, 64), rounds=range(6), messages=300):
     reader = csv.DictReader(source)
     if reader.fieldnames != list(FIELDS):
         raise ValueError("Invalid benchmark header")
-    expected = set(itertools.product(CONNECTIONS, SIZES, ROUNDS, MODES))
+    expected = set(itertools.product(connections, SIZES, rounds, MODES))
     measurements = {}
     for row in reader:
         if None in row or any(value is None for value in row.values()):
@@ -28,7 +25,7 @@ def summarize(source, output):
         key = (count, size, round_number, row["implementation"])
         completed, elapsed, p50, p95, p99 = (int(row[key]) for key in FIELDS[4:])
         if (key not in expected or key in measurements
-                or completed != count * MESSAGES or not 0 < p50 <= p95 <= p99 <= elapsed):
+                or completed != count * messages or not 0 < p50 <= p95 <= p99 <= elapsed):
             raise ValueError(f"Invalid measurement: {key}")
         measurements[key] = (completed * 1e9 / elapsed, p50, p95, p99)
     if measurements.keys() != expected:
@@ -41,9 +38,9 @@ def summarize(source, output):
                      "lattice_median_p95_ns", "tokio_median_p95_ns",
                      "lattice_median_p99_ns", "tokio_median_p99_ns",
                      "paired_p99_reduction_percent"])
-    for count, size in itertools.product(CONNECTIONS, SIZES):
+    for count, size in itertools.product(connections, SIZES):
         lattice, tokio = (
-            [measurements[count, size, round_number, mode] for round_number in ROUNDS]
+            [measurements[count, size, round_number, mode] for round_number in rounds]
             for mode in MODES
         )
         gain = statistics.median(100 * (new[0] / old[0] - 1) for new, old in zip(lattice, tokio))
@@ -60,4 +57,9 @@ def summarize(source, output):
 if __name__ == "__main__":
     with Path(sys.argv[1]).open(newline="", encoding="utf-8-sig") as source:
         with Path(sys.argv[2]).open("w", newline="", encoding="utf-8") as output:
-            summarize(source, output)
+            if len(sys.argv) == 4 and sys.argv[3] == "--scale":
+                summarize(source, output, (100, 500, 1000), range(4), 100)
+            elif len(sys.argv) == 3:
+                summarize(source, output)
+            else:
+                raise SystemExit("Expected optional --scale argument")

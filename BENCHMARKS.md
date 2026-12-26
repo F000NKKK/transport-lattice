@@ -191,9 +191,45 @@ median of round rates/percentiles and paired throughput/p99 changes.
 This workload includes client thread scheduling, kernel I/O and both
 directions of traffic. It is not a pure executor benchmark, a multi-worker
 scaling test, a real-network test or a 1000-connection stress test.
-Results are pending platform CI.
+Baseline results are recorded below.
 
 ```sh
 cargo run --release --manifest-path benchmarks/tokio-receive/Cargo.toml --bin tcp-concurrency > tcp-concurrency-rounds.csv
 python benchmarks/tokio-receive/summarize_concurrency.py tcp-concurrency-rounds.csv tcp-concurrency-summary.csv
+```
+
+### Concurrent echo baseline
+
+The [four-platform run 51949952144](https://github.com/F000NKKK/transport-lattice/actions/runs/51949952144)
+completed all 32 comparisons. For 64 connections the paired throughput gains
+(Lattice versus Tokio) were:
+
+| Runner | 64-byte echo | 1200-byte echo |
+| --- | ---: | ---: |
+| Linux x86-64 | -17.6% | -14.8% |
+| Linux ARM64 | -19.8% | -19.0% |
+| Windows | -26.5% | -25.5% |
+| macOS | +1.9% | -14.0% |
+
+These results include blocking client thread scheduling. They identify a
+throughput regression relative to Tokio under this workload, not its cause.
+
+## TCP scale: asynchronous client driver
+
+The separate `tcp-scale` benchmark reuses the same server echo handlers,
+runs 100, 500 and 1000 established connections using a single Tokio
+current-thread client driver for both server implementations, and eliminates
+one OS thread per client. Each client warms up 20 exchanges and measures
+100 sequential exchanges after a two-stage asynchronous barrier. Four
+rounds alternate the server order for both 64 and 1200 byte messages.
+The same CSV summaries validate 48 raw rows. Both servers use one worker;
+the shared client may itself become the bottleneck, so results are
+end-to-end echo throughput/RTT, not pure server capacity. Initially the
+CI matrix covers Linux x86-64/ARM64 with an explicit 8192 descriptor limit.
+Windows and Darwin scale results remain unmeasured.
+
+```sh
+ulimit -n 8192
+cargo run --release --manifest-path benchmarks/tokio-receive/Cargo.toml --bin tcp-scale > tcp-scale-rounds.csv
+python benchmarks/tokio-receive/summarize_concurrency.py tcp-scale-rounds.csv tcp-scale-summary.csv --scale
 ```
