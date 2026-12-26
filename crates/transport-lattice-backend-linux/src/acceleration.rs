@@ -110,10 +110,23 @@ pub(super) fn recv_gro_linux(
         if len > buffer.len() || msg.msg_controllen > mem::size_of_val(&control) {
             return Err(io::ErrorKind::InvalidData.into());
         }
+        let segment_size = gro_segment_size(&msg, len)?;
+        Ok(CoalescedDatagrams { len, segment_size })
+    }
+}
+
+// SAFETY: msg must reference aligned, initialized ancillary storage of
+// at least msg_controllen bytes for the duration of this call.
+#[inline]
+unsafe fn gro_segment_size(msg: &libc::msghdr, len: usize) -> io::Result<Option<usize>> {
+    use std::{mem, ptr};
+    // SAFETY: the caller supplies the control storage; each header and payload
+    // is checked against its remaining length before access.
+    unsafe {
         let mut segment_size = None;
-        let mut header = libc::CMSG_FIRSTHDR(&msg);
+        let mut header = libc::CMSG_FIRSTHDR(msg);
         while !header.is_null() {
-            let offset = (header as usize).wrapping_sub(control.as_ptr() as usize);
+            let offset = (header as usize).wrapping_sub(msg.msg_control as usize);
             let remaining = msg.msg_controllen.saturating_sub(offset);
             if remaining < mem::size_of::<libc::cmsghdr>() {
                 return Err(io::ErrorKind::InvalidData.into());
@@ -134,9 +147,9 @@ pub(super) fn recv_gro_linux(
                     return Err(io::ErrorKind::InvalidData.into());
                 }
             }
-            header = libc::CMSG_NXTHDR(&msg, header);
+            header = libc::CMSG_NXTHDR(msg, header);
         }
-        Ok(CoalescedDatagrams { len, segment_size })
+        Ok(segment_size)
     }
 }
 
