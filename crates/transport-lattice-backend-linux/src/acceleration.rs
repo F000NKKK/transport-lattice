@@ -153,6 +153,68 @@ unsafe fn gro_segment_size(msg: &libc::msghdr, len: usize) -> io::Result<Option<
     }
 }
 
+#[test]
+fn gro_parser_validates_segment_metadata() {
+    use std::{mem, ptr};
+
+    const WORDS: usize = ancillary_words(mem::size_of::<libc::c_int>());
+    let mut control = [0usize; WORDS * 2];
+    let mut msg = libc::msghdr {
+        msg_name: ptr::null_mut(),
+        msg_namelen: 0,
+        msg_iov: ptr::null_mut(),
+        msg_iovlen: 0,
+        msg_control: control.as_mut_ptr().cast(),
+        msg_controllen: 0,
+        msg_flags: 0,
+    };
+    // SAFETY: both headers and their payloads fit in aligned control storage.
+    unsafe {
+        assert_eq!(gro_segment_size(&msg, 100).unwrap(), None);
+        msg.msg_controllen = (WORDS * mem::size_of::<usize>()) as _;
+        let header = libc::CMSG_FIRSTHDR(&msg);
+        (*header).cmsg_level = libc::IPPROTO_UDP;
+        (*header).cmsg_type = UDP_GRO;
+        (*header).cmsg_len = libc::CMSG_LEN(mem::size_of::<libc::c_int>() as u32) as _;
+        let payload = libc::CMSG_DATA(header).cast::<libc::c_int>();
+        for size in [1, 50, 100] {
+            ptr::write_unaligned(payload, size);
+            assert_eq!(gro_segment_size(&msg, 100).unwrap(), Some(size as usize));
+        }
+        for size in [-1, 0, 101] {
+            ptr::write_unaligned(payload, size);
+            assert_eq!(
+                gro_segment_size(&msg, 100).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+        ptr::write_unaligned(payload, 50);
+        let valid_len = (*header).cmsg_len;
+        for invalid_len in [0, valid_len - 1, (mem::size_of_val(&control) + 1) as _] {
+            (*header).cmsg_len = invalid_len;
+            assert_eq!(
+                gro_segment_size(&msg, 100).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+        (*header).cmsg_len = valid_len;
+        (*header).cmsg_type = UDP_SEGMENT;
+        assert_eq!(gro_segment_size(&msg, 100).unwrap(), None);
+        (*header).cmsg_type = UDP_GRO;
+        msg.msg_controllen = mem::size_of_val(&control) as _;
+        let second = libc::CMSG_NXTHDR(&msg, header);
+        assert!(!second.is_null());
+        (*second).cmsg_level = libc::IPPROTO_UDP;
+        (*second).cmsg_type = UDP_GRO;
+        (*second).cmsg_len = valid_len;
+        ptr::write_unaligned(libc::CMSG_DATA(second).cast::<libc::c_int>(), 50);
+        assert_eq!(
+            gro_segment_size(&msg, 100).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+}
+
 #[inline]
 fn batch_message(vector: *mut libc::iovec) -> libc::mmsghdr {
     libc::mmsghdr {
