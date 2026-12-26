@@ -780,6 +780,104 @@ fn udp_batch_receive_benchmark() -> std::io::Result<()> {
     Ok(())
 }
 
+// Keep the legacy singleton syscall path benchmark-only. Compare it with
+// the direct path on the same socket, runner and payload, with identical
+// truncation and ownership semantics for each receive pair.
+#[cfg(test)]
+fn benchmark_singleton_syscalls() -> io::Result<()> {
+    use std::time::{Duration, Instant};
+    use transport_lattice_platform::acceleration::{OwnedReceiveSlot, ReceiveSlot};
+
+    const MODES: [&str; 6] = [
+        "send_direct",
+        "send_mmsg",
+        "borrowed_direct",
+        "borrowed_mmsg",
+        "owned_direct",
+        "owned_mmsg",
+    ];
+    const ITERATIONS: usize = 1000;
+
+    // Separate prefix keeps the existing batch CSV schema and row counts.
+    // The full log (including these rows) is retained by Performance CI.
+    println!("singleton,family,payload_bytes,mode,median_ns,min_ns,max_ns");
+    for address in ["127.0.0.1:0", "[::1]:0"] {
+        let receiver = StdUdpSocket::bind(address)?;
+        let sender = StdUdpSocket::bind(address)?;
+        sender.connect(receiver.local_addr()?)?;
+        receiver.connect(sender.local_addr()?)?;
+        receiver.set_read_timeout(Some(Duration::from_secs(2)))?;
+        for size in [64, 512, 1200] {
+            let packet = vec![0x5a; size];
+            let packets = [packet.as_slice()];
+            let mut storage = vec![0; size];
+            let mut borrowed = [ReceiveSlot {
+                buffer: &mut storage,
+                len: 0,
+                truncated: false,
+            }];
+            let mut owned = [OwnedReceiveSlot::from_storage(vec![0; size], size)?];
+            let mut scratch = vec![0; size];
+            let mut samples = [[0.0; 6]; 6];
+
+            for (round, sample) in samples.iter_mut().enumerate() {
+                for index in 0..MODES.len() {
+                    let mode = (round + index) % MODES.len();
+                    let mut elapsed = Duration::ZERO;
+                    for _ in 0..ITERATIONS {
+                        if mode >= 2 {
+                            assert_eq!(sender.send(&packet)?, size);
+                        }
+
+                        let start = Instant::now();
+                        let count = match mode {
+                            0 => send_one_linux(&sender, &packet)?,
+                            1 => send_batch_sized::<1>(&sender, &packets)?,
+                            2 => recv_one_linux(&receiver, &mut borrowed[0])?,
+                            3 => recv_batch_sized::<1, _>(&receiver, &mut borrowed)?,
+                            4 => recv_one_linux(&receiver, &mut owned[0])?,
+                            _ => recv_batch_sized::<1, _>(&receiver, &mut owned)?,
+                        };
+                        elapsed += start.elapsed();
+
+                        assert_eq!(count, 1);
+                        match mode {
+                            0 | 1 => {
+                                assert_eq!(receiver.recv(&mut scratch)?, size);
+                                assert_eq!(scratch, packet);
+                            }
+                            2 | 3 => {
+                                assert_eq!(
+                                    &borrowed[0].buffer[..borrowed[0].len],
+                                    packet.as_slice()
+                                );
+                                assert!(!borrowed[0].truncated);
+                            }
+                            _ => {
+                                assert_eq!(owned[0].payload(), packet.as_slice());
+                                assert!(!owned[0].truncated);
+                            }
+                        }
+                    }
+                    sample[mode] = elapsed.as_secs_f64() * 1e9 / ITERATIONS as f64;
+                }
+            }
+
+            for (mode, name) in MODES.iter().enumerate() {
+                let mut values = samples.map(|sample| sample[mode]);
+                values.sort_by(f64::total_cmp);
+                println!(
+                    "singleton,{address},{size},{name},{:.3},{:.3},{:.3}",
+                    (values[2] + values[3]) / 2.0,
+                    values[0],
+                    values[5]
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "loopback send benchmark"]
 fn udp_batch_send_benchmark() -> io::Result<()> {
@@ -841,5 +939,5 @@ fn udp_batch_send_benchmark() -> io::Result<()> {
             }
         }
     }
-    Ok(())
+    benchmark_singleton_syscalls()
 }
