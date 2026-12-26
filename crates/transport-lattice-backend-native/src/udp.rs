@@ -322,3 +322,84 @@ impl<D: UdpAcceleration> transport_lattice_platform::acceleration::AcceleratedUd
             .await
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+#[ignore = "connected UDP receive benchmark"]
+fn connected_udp_receive_benchmark() {
+    use std::time::{Duration, Instant};
+
+    const MODES: [&str; 4] = [
+        "borrowed_decoded",
+        "borrowed_cached",
+        "owned_decoded",
+        "owned_cached",
+    ];
+    const ITERATIONS: usize = 1000;
+    let reactor = crate::Reactor::new().unwrap();
+    let provider = NativeProvider::<NoUdpAcceleration>::new(reactor.clone());
+    println!("connected_udp,family,payload_bytes,mode,median_ns,min_ns,max_ns");
+
+    reactor
+        .block_on_until(Instant::now() + Duration::from_secs(60), async {
+            for address in ["127.0.0.1:0", "[::1]:0"] {
+                let local = address.parse().unwrap();
+                let sender = StdUdpSocket::bind(local).unwrap();
+                let peer = sender.local_addr().unwrap();
+                let mut receiver = UdpConnect::connect(&provider, local, peer).await.unwrap();
+                assert_eq!(receiver.3, Some(peer));
+                sender.connect(receiver.local_addr().unwrap()).unwrap();
+
+                for size in [64, 512, 1200] {
+                    let packet = vec![0x5a; size];
+                    let mut borrowed = vec![0; size];
+                    let mut samples = [[0.0; 4]; 8];
+                    for (round, sample) in samples.iter_mut().enumerate() {
+                        for index in 0..MODES.len() {
+                            let mode = (round + index) % MODES.len();
+                            // Change only the receive path, not the socket,
+                            // reactor, provider or address being measured.
+                            receiver.3 = (mode % 2 == 1).then_some(peer);
+                            let mut elapsed = Duration::ZERO;
+                            for _ in 0..ITERATIONS {
+                                assert_eq!(sender.send(&packet).unwrap(), size);
+                                let received = if mode < 2 {
+                                    let start = Instant::now();
+                                    let received = receiver.recv(&mut borrowed).await.unwrap();
+                                    elapsed += start.elapsed();
+                                    assert_eq!(borrowed, packet);
+                                    received
+                                } else {
+                                    let owner = vec![0; size].into_boxed_slice();
+                                    let pointer = owner.as_ptr();
+                                    let start = Instant::now();
+                                    let (bytes, received) =
+                                        receiver.recv_owned(owner).await.unwrap();
+                                    elapsed += start.elapsed();
+                                    assert_eq!(bytes.as_ref().as_ptr(), pointer);
+                                    assert_eq!(bytes.as_ref(), packet.as_slice());
+                                    received
+                                };
+                                assert_eq!(received.peer, peer);
+                                assert_eq!(received.len, size);
+                                assert!(!received.truncated);
+                            }
+                            sample[mode] = elapsed.as_secs_f64() * 1e9 / ITERATIONS as f64;
+                        }
+                    }
+
+                    for (mode, name) in MODES.iter().enumerate() {
+                        let mut values = samples.map(|sample| sample[mode]);
+                        values.sort_by(f64::total_cmp);
+                        println!(
+                            "connected_udp,{address},{size},{name},{:.3},{:.3},{:.3}",
+                            (values[3] + values[4]) / 2.0,
+                            values[0],
+                            values[7]
+                        );
+                    }
+                }
+            }
+        })
+        .unwrap();
+}

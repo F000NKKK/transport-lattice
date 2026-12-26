@@ -152,6 +152,58 @@ jobs:
             udp-linux-send.log
             udp-linux-singleton.csv
             udp-linux-singleton-comparison.csv
+      - name: Compare connected UDP receive with decoded and cached peer metadata
+        run: |
+          set -o pipefail
+          cargo test --release -p transport-lattice-backend-native connected_udp_receive_benchmark -- --ignored --nocapture 2>&1 | tee udp-linux-connected.log
+          grep '^connected_udp,' udp-linux-connected.log | cut -d, -f2- > udp-linux-connected.csv
+          test "$(wc -l < udp-linux-connected.csv)" -eq 25
+          python3 - <<'PY'
+          import csv
+          import itertools
+          import math
+
+          families = ("127.0.0.1:0", "[::1]:0")
+          sizes = (64, 512, 1200)
+          operations = ("borrowed", "owned")
+          paths = ("decoded", "cached")
+          expected = {
+              (family, size, f"{operation}_{path}")
+              for family, size, operation, path in itertools.product(
+                  families, sizes, operations, paths
+              )
+          }
+          measurements = {}
+          with open("udp-linux-connected.csv", newline="") as source:
+              for row in csv.DictReader(source):
+                  key = (row["family"], int(row["payload_bytes"]), row["mode"])
+                  median, low, high = (float(row[field]) for field in
+                                       ("median_ns", "min_ns", "max_ns"))
+                  if (key not in expected or key in measurements
+                          or not all(math.isfinite(v) for v in (median, low, high))
+                          or not 0 < low <= median <= high):
+                      raise SystemExit(f"Invalid connected UDP row: {row}")
+                  measurements[key] = median
+          if measurements.keys() != expected:
+              raise SystemExit(f"Missing connected UDP rows: {expected - measurements.keys()}")
+          with open("udp-linux-connected-comparison.csv", "w", newline="") as output:
+              writer = csv.writer(output)
+              writer.writerow(["family", "payload_bytes", "operation",
+                               "decoded_median_ns", "cached_median_ns", "reduction_percent"])
+              for family, size, operation in itertools.product(families, sizes, operations):
+                  old = measurements[family, size, f"{operation}_decoded"]
+                  new = measurements[family, size, f"{operation}_cached"]
+                  writer.writerow([family, size, operation, old, new,
+                                   f"{100 * (1 - new / old):.3f}"])
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: udp-linux-connected-${{ matrix.os }}
+          path: |
+            udp-linux-connected.csv
+            udp-linux-connected-comparison.csv
+            udp-linux-connected.log
   udp-windows:
     runs-on: windows-latest
     timeout-minutes: 15
