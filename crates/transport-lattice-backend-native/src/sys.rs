@@ -5,16 +5,16 @@ mod windows;
 
 #[cfg(target_os = "macos")]
 pub(crate) use unix::configure_darwin;
+#[cfg(target_os = "macos")]
+use unix::recv_connected_payload;
 #[cfg(target_os = "linux")]
 pub use unix::recv_connected_payload_linux;
 #[cfg(target_os = "linux")]
 use unix::recv_connected_payload_linux as recv_connected_payload;
-#[cfg(target_os = "macos")]
-use unix::recv_connected_payload;
-#[cfg(windows)]
-use windows::recv_connected_payload;
 #[cfg(unix)]
 pub(crate) use unix::{connect, recv_datagram, recv_stream};
+#[cfg(windows)]
+use windows::recv_connected_payload;
 #[cfg(windows)]
 pub(crate) use windows::{connect, recv_datagram, recv_stream};
 

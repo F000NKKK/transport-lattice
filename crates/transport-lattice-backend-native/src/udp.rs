@@ -325,36 +325,46 @@ impl<D: UdpAcceleration> transport_lattice_platform::acceleration::AcceleratedUd
 
 #[test]
 fn connected_udp_cached_and_decoded_paths_agree() -> io::Result<()> {
-    for address in ["127.0.0.1:0", "[::1]:0"] {
-        let receiver = StdUdpSocket::bind(address)?;
-        let sender = StdUdpSocket::bind(address)?;
-        let peer = sender.local_addr()?;
-        receiver.connect(peer)?;
-        receiver.set_nonblocking(true)?;
-        sender.connect(receiver.local_addr()?)?;
+    use std::time::{Duration, Instant};
 
-        for packet in [&b"abc"[..], &b"abcde"[..], &b""[..]] {
-            let capacity = 3;
-            for cached in [None, Some(peer)] {
-                let mut storage = [0xa5; 8];
-                assert_eq!(sender.send(packet)?, packet.len());
-                let received =
-                    recv_connected_datagram(&receiver, &mut storage[..capacity], cached)?;
-                assert_eq!(received.peer, peer);
-                assert_eq!(received.len, packet.len().min(capacity));
-                assert_eq!(received.truncated, packet.len() > capacity);
-                assert_eq!(&storage[..received.len], &packet[..received.len]);
-                assert_eq!(&storage[capacity..], &[0xa5; 5]);
-                assert_eq!(
-                    recv_connected_datagram(&receiver, &mut storage[..capacity], cached)
-                        .unwrap_err()
-                        .kind(),
-                    io::ErrorKind::WouldBlock
-                );
+    let reactor = crate::Reactor::new()?;
+    reactor.block_on_until(Instant::now() + Duration::from_secs(5), async {
+        for address in ["127.0.0.1:0", "[::1]:0"] {
+            let receiver = StdUdpSocket::bind(address)?;
+            let sender = StdUdpSocket::bind(address)?;
+            let peer = sender.local_addr()?;
+            receiver.connect(peer)?;
+            receiver.set_nonblocking(true)?;
+            sender.connect(receiver.local_addr()?)?;
+            let receiver = reactor.register(receiver)?;
+
+            for packet in [&b"abc"[..], &b"abcde"[..], &b""[..]] {
+                let capacity = 3;
+                for cached in [None, Some(peer)] {
+                    let mut storage = [0xa5; 8];
+                    assert_eq!(sender.send(packet)?, packet.len());
+                    // Loopback delivery is not necessarily complete when send
+                    // returns. Exercise the same readiness path as the provider.
+                    let received = receiver
+                        .read_with(|socket| {
+                            recv_connected_datagram(socket, &mut storage[..capacity], cached)
+                        })
+                        .await?;
+                    assert_eq!(received.peer, peer);
+                    assert_eq!(received.len, packet.len().min(capacity));
+                    assert_eq!(received.truncated, packet.len() > capacity);
+                    assert_eq!(&storage[..received.len], &packet[..received.len]);
+                    assert_eq!(&storage[capacity..], &[0xa5; 5]);
+                    // No second datagram was sent: both native paths must
+                    // immediately report WouldBlock after consuming the packet.
+                    let buffer = &mut storage[..capacity];
+                    let result = recv_connected_datagram(receiver.get_ref(), buffer, cached);
+                    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+                }
             }
         }
-    }
-    Ok(())
+        Ok(())
+    })?
 }
 
 #[test]

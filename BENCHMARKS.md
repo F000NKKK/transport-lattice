@@ -26,4 +26,29 @@ Pin competitor versions and record features, compiler, CPU, runner and workload.
 
 Track codec validation, MSS, window scaling, SACK negotiation and recovery, timestamps, RTT/RTO, Reno/CUBIC/BBR, ECN, pacing, PMTU, buffer ownership and cancellation separately. A decoded option is not a negotiated or implemented TCP behavior.
 
-No comparative Transport Lattice performance results have been established by this document.
+## Measured native UDP improvements
+
+These are internal, paired loopback comparisons, not comparisons against
+external libraries or physical-network throughput. Each percentage is the
+median of the six per-scenario reductions in median time, covering IPv4/IPv6
+and 64/512/1200-byte payloads. A reduction is
+`100 * (old_median - new_median) / old_median`.
+
+| Path | Runner | Send | Borrowed receive | Owned receive |
+| --- | --- | ---: | ---: | ---: |
+| Singleton direct vs mmsg | Linux x86-64 | 6.5% | 21.6% | 21.3% |
+| Singleton direct vs mmsg | Linux ARM64 | 6.7% | 11.6% | 11.6% |
+| Connected async cached vs decoded | Linux x86-64 | — | 25.1% | 23.4% |
+| Connected async cached vs decoded | Linux ARM64 | — | 11.6% | 11.8% |
+| Connected async cached vs decoded | Windows x86-64 | — | 12.0% | 12.3% |
+
+Sources: [singleton run](https://github.com/F000NKKK/transport-lattice/actions/runs/51886442535),
+[Linux connected run](https://github.com/F000NKKK/transport-lattice/actions/runs/51945303674),
+[Windows connected job](https://github.com/F000NKKK/transport-lattice/actions/runs/51945883681/job/160606634405).
+The connected benchmark uses the same registered socket and reactor, rotates
+four modes over eight rounds of 1000 operations each, validates payload and
+metadata, and checks that owned reception preserves the original allocation.
+Allocation setup and send are excluded from the receive timing. The logs
+contain the median and range of per-round means, not packet-latency
+percentiles. No Darwin improvement or external competitor result is claimed
+until its measurements are available.
