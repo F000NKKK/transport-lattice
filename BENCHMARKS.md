@@ -156,4 +156,44 @@ The native direct mode now uses the concrete TCP connection's AsyncRead and
 AsyncWrite implementations without calling split. This omits the split
 owner allocation; both modes use the same receive and write helpers.
 The benchmark times steady-state receive, not split construction or memory
-allocation. The direct-vs-split performance results are pending.
+allocation. The direct-vs-split comparison completed on all four targets in
+[Performance run 51948567864](https://github.com/F000NKKK/transport-lattice/actions/runs/51948567864).
+The ranges of median paired time reduction across four buffer/write-size
+combinations were:
+
+| Runner | Direct vs split | Direct vs Tokio |
+| --- | ---: | ---: |
+| Linux x86-64 | +17.6% to +36.8% | +29.8% to +40.0% |
+| Linux ARM64 | -2.3% to +1.8% | -8.0% to +6.2% |
+| Windows | -2.1% to +1.4% | approximately 0% to +2.0% |
+| macOS | -2.9% to +5.5% | -11.1% to +15.1% |
+
+These are single-stream loopback results from one CI run, not an attribution
+of all differences to removing the shared allocation.
+
+## Concurrent TCP echo
+
+The `tcp-concurrency` experiment uses one server executor worker for each
+implementation: Async Lattice ThreadPool with the native unsplit TCP
+connection, versus a Tokio current-thread runtime. Both use IPv4 loopback,
+TCP_NODELAY, and identical standard-library blocking clients. Each of 1, 8,
+32 or 64 client connections has one outstanding request at a time; payloads
+are 64 or 1200 bytes, with client/sequence identifiers checked in the reply.
+All connections complete 50 warmup exchanges before the common start
+barrier; each performs 300 measured exchanges. Six rounds alternate runtime
+order. Connection establishment is excluded. End-to-end RTT includes client
+send and read; aggregate rate includes all completed measured echoes from
+immediately before the common barrier release through the last client completion.
+
+The raw CSV includes exact exchange count, elapsed time, nearest-rank p50,
+p95 and p99 RTT per round. The summary validates all 96 rows and reports the
+median of round rates/percentiles and paired throughput/p99 changes.
+This workload includes client thread scheduling, kernel I/O and both
+directions of traffic. It is not a pure executor benchmark, a multi-worker
+scaling test, a real-network test or a 1000-connection stress test.
+Results are pending platform CI.
+
+```sh
+cargo run --release --manifest-path benchmarks/tokio-receive/Cargo.toml --bin tcp-concurrency > tcp-concurrency-rounds.csv
+python benchmarks/tokio-receive/summarize_concurrency.py tcp-concurrency-rounds.csv tcp-concurrency-summary.csv
+```

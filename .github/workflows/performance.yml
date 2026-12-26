@@ -353,6 +353,35 @@ jobs:
           path: |
             tcp-capacity-rounds.csv
             tcp-capacity-summary.csv
+  tcp-concurrency:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100"
+      - name: Record compiler and runner
+        run: |
+          rustc -vV
+          python -c "import platform; print(platform.platform(), platform.machine(), platform.processor())"
+      - name: Measure concurrent TCP echo latency and throughput
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo run --release --manifest-path benchmarks/tokio-receive/Cargo.toml --bin tcp-concurrency | tee tcp-concurrency-rounds.csv
+          python benchmarks/tokio-receive/summarize_concurrency.py tcp-concurrency-rounds.csv tcp-concurrency-summary.csv
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tcp-concurrency-${{ matrix.os }}
+          path: |
+            tcp-concurrency-rounds.csv
+            tcp-concurrency-summary.csv
   codegen:
     strategy:
       fail-fast: false
