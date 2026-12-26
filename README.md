@@ -54,6 +54,10 @@ Native TCP writers accept ordered borrowed slices through the shared Async
 Lattice vectored-write contract. The OS may write only a prefix; the shared
 helper advances the descriptors and retries without flattening the data.
 
+Native TCP reads append into the full available spare capacity of caller-owned
+buffers, without imposing an internal 8 KiB chunk limit or allocating storage.
+Short reads and EOF retain their usual stream semantics.
+
 ## 🛠️ Development
 
 ```sh

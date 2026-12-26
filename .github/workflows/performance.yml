@@ -340,6 +340,19 @@ jobs:
           path: |
             tcp-receive.csv
             tcp-receive.log
+      - name: Compare TCP receive buffer capacities and read counts
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo run --release --manifest-path benchmarks/tokio-receive/Cargo.toml --bin tcp-capacity | tee tcp-capacity-rounds.csv
+          python benchmarks/tokio-receive/summarize_capacity.py tcp-capacity-rounds.csv tcp-capacity-summary.csv
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tcp-capacity-${{ matrix.os }}
+          path: |
+            tcp-capacity-rounds.csv
+            tcp-capacity-summary.csv
   codegen:
     strategy:
       fail-fast: false

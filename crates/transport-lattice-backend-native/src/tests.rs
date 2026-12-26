@@ -40,6 +40,51 @@ fn tcp_loopback_splits_without_copying_payload() {
 }
 
 #[test]
+fn tcp_large_append_preserves_prefix_owner_and_eof() {
+    use std::{io::Write, net::TcpStream, thread};
+
+    let reactor = Reactor::new().unwrap();
+    let provider = NativeProvider::<crate::acceleration::NoUdpAcceleration>::new(reactor.clone());
+    reactor
+        .block_on_until(Instant::now() + Duration::from_secs(10), async {
+            let listener = TcpBind::bind(&provider, "127.0.0.1:0".parse().unwrap())
+                .await
+                .unwrap();
+            let address = listener.local_addr().unwrap();
+            let sender = thread::spawn(move || {
+                let mut stream = TcpStream::connect(address).unwrap();
+                stream
+                    .set_write_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                stream.write_all(&[0x5a; 32 * 1024]).unwrap();
+            });
+            let (mut reader, _) = listener.accept().await.unwrap().split();
+            let mut empty = Vec::new();
+            assert_eq!(
+                reader.read_append(&mut empty).await.unwrap_err().kind(),
+                std::io::ErrorKind::InvalidInput
+            );
+            let mut bytes = Vec::with_capacity(64 * 1024);
+            bytes.extend_from_slice(b"prefix");
+            let pointer = bytes.as_ptr();
+            loop {
+                let before = bytes.len();
+                let count = reader.read_append(&mut bytes).await.unwrap();
+                assert_eq!(bytes.len(), before + count);
+                assert_eq!(bytes.as_ptr(), pointer);
+                assert_eq!(&bytes[..6], b"prefix");
+                if count == 0 {
+                    break;
+                }
+            }
+            sender.join().unwrap();
+            assert_eq!(bytes.len(), 6 + 32 * 1024);
+            assert!(bytes[6..].iter().all(|&byte| byte == 0x5a));
+        })
+        .unwrap();
+}
+
+#[test]
 fn tcp_vectored_write_crosses_slice_boundaries_and_accepts_empty_input() {
     use async_lattice::io::{AsyncWrite, write_all_vectored};
     use std::io::IoSlice;

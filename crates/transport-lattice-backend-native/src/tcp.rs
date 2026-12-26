@@ -17,6 +17,7 @@ pub struct TcpConnection(Registered<TcpStream>);
 pub struct TcpListener(Registered<StdTcpListener>);
 
 /// Read half of a reactor-registered TCP socket.
+/// Reads append into caller-provided spare capacity without an internal chunk limit.
 pub struct TcpReadHalf(Arc<Registered<TcpStream>>);
 
 /// Write half of the same socket, independently usable.
@@ -43,14 +44,12 @@ impl ConnectionContract for TcpConnection {
 impl AsyncRead for TcpReadHalf {
     async fn read_append(&mut self, buffer: &mut Vec<u8>) -> io::Result<usize> {
         let start = buffer.len();
-        let spare = (buffer.capacity() - start).min(8192);
-        if spare == 0 {
+        if start == buffer.capacity() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         self.0
             .read_with(|socket| {
-                let count =
-                    crate::sys::recv_stream(socket, &mut buffer.spare_capacity_mut()[..spare])?;
+                let count = crate::sys::recv_stream(socket, buffer.spare_capacity_mut())?;
                 // SAFETY: recv_stream initializes exactly the returned prefix.
                 unsafe { buffer.set_len(start + count) };
                 Ok(count)

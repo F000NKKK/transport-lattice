@@ -3,8 +3,12 @@ name = "transport-tokio-benchmark"
 version = "0.1.0"
 edition = "2024"
 publish = false
+default-run = "transport-tokio-benchmark"
 
 [workspace]
 
 [dependencies]
-tokio = { version = "1", features = ["rt", "net", "io-util", "time"] }
+tokio = { version = "=1.55.0", features = ["rt", "net", "io-util", "time"] }
+async-lattice = { version = "=0.5.0", default-features = false }
+transport-lattice-backend-native = { path = "../../crates/transport-lattice-backend-native" }
+transport-lattice-platform = { path = "../../crates/transport-lattice-platform" }

@@ -101,5 +101,48 @@ The source endpoint and truncation indication are preserved, including
 zero-length buffers. Darwin and Windows keep their existing syscall paths.
 A same-socket, same-reactor A/B test compares both Linux paths over eight
 alternating rounds of 1000 operations with 100 warmup operations per round.
-CI validates all 96 rows and reports paired median time reductions. No
-speedup is claimed until the experiment completes.
+CI validates all 96 rows and reports paired median time reductions.
+The [x86-64 job](https://github.com/F000NKKK/transport-lattice/actions/runs/51947604838/job/160611989215)
+measured 13.6–14.1% lower receive time across six scenarios; the
+[ARM64 job](https://github.com/F000NKKK/transport-lattice/actions/runs/51947604838/job/160611989195)
+measured 7.9–9.2%. Both parity tests and all paired measurements completed.
+
+### Post-change Linux results against Tokio
+
+The external receive benchmark at commit `44111ad` completed all 24 Linux
+scenarios in [Performance run 51947604838](https://github.com/F000NKKK/transport-lattice/actions/runs/51947604838).
+The median paired time reduction was positive in every scenario:
+
+| Runner | Unconnected | Connected |
+| --- | ---: | ---: |
+| Linux x86-64 | +5.0% to +6.1% | +1.6% to +3.4% |
+| Linux ARM64 | +5.3% to +9.2% | +3.1% to +5.3% |
+
+This is a new runner sample, not the same-socket before/after measurement.
+
+## TCP receive capacity
+
+Native TCP appends directly into the caller's full spare allocation, bounded
+by the native syscall length, rather than imposing an 8192-byte chunk limit.
+An individual read may still return a short prefix. No growth or implicit
+allocation is performed by the provider; callers control the maximum
+requested size through buffer capacity.
+
+The `tcp-capacity` comparison uses the same standard sender and 256 writes of
+8192 or 65536 bytes, with reusable receive capacities of 8192 or 65536 bytes
+for both Lattice and Tokio 1.55.0. The socket setup and sender preparation
+are excluded; the timed region starts before the common sender gate and
+ends at EOF, including payload validation. Eight rounds rotate all four
+mode combinations. It records successful nonempty read operations and
+maximum bytes returned in one read, not syscall counts (readiness retries
+may perform additional syscalls). Allocation identity and payload contents
+are checked. Results are loopback stream measurements, not physical network
+throughput or scheduler-wide results.
+
+```sh
+cargo run --release --manifest-path benchmarks/tokio-receive/Cargo.toml --bin tcp-capacity > tcp-capacity-rounds.csv
+python benchmarks/tokio-receive/summarize_capacity.py tcp-capacity-rounds.csv tcp-capacity-summary.csv
+```
+
+All 64 paired rows are checked before summarization. Cross-platform results
+are pending.
