@@ -52,3 +52,29 @@ Allocation setup and send are excluded from the receive timing. The logs
 contain the median and range of per-round means, not packet-latency
 percentiles. No Darwin improvement or external competitor result is claimed
 until its measurements are available.
+
+## External UDP receive comparison
+
+The standalone `benchmarks/udp-receive` program compares the shared native
+provider (without offload) using Async Lattice against Tokio 1.55.0 on Linux
+x86-64/ARM64, Windows and macOS. Tokio is benchmark-only.
+It covers IPv4/IPv6, 64/512/1200-byte payloads, and connected/unconnected
+borrowed receive into 2048 initialized bytes. A common standard UDP sender
+sends exactly one datagram before each timed receive; setup, send and
+validation are outside the timed interval. Each sample warms up for 100
+operations, then measures 1000; eight paired rounds alternate the order.
+Payload sequence, exact length and peer are checked, and Lattice's
+truncation flag is checked. Tokio's connected API returns only a length;
+the known sender and larger buffer avoid truncation in this workload.
+
+Run:
+```sh
+cargo run --release --manifest-path benchmarks/udp-receive/Cargo.toml > udp-receive-rounds.csv
+python benchmarks/udp-receive/summarize.py udp-receive-rounds.csv udp-receive-summary.csv
+```
+
+The summary rejects missing, duplicate, nonfinite or invalid rows and reports
+the median and range of per-round means plus median paired time reduction.
+This is receive-after-send cost (including readiness if needed), not
+packet-latency percentiles, transmit throughput, a saturation benchmark or
+a complete runtime comparison. Results are pending platform CI.

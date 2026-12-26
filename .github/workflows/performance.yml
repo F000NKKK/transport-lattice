@@ -266,6 +266,39 @@ jobs:
             darwin-abi.log
             udp-darwin-receive.csv
             udp-darwin-receive.log
+  udp-receive-comparison:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100"
+          components: rustfmt
+      - name: Record benchmark compiler and dependencies
+        run: |
+          rustc -vV
+          python -c "import platform; print(platform.platform(), platform.machine(), platform.processor())"
+          cargo tree --manifest-path benchmarks/udp-receive/Cargo.toml
+      - name: Check benchmark formatting
+        run: cargo fmt --manifest-path benchmarks/udp-receive/Cargo.toml -- --check
+      - name: Compare borrowed UDP receive against Tokio
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo run --release --manifest-path benchmarks/udp-receive/Cargo.toml | tee udp-receive-rounds.csv
+          python benchmarks/udp-receive/summarize.py udp-receive-rounds.csv udp-receive-summary.csv
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: udp-receive-comparison-${{ matrix.os }}
+          path: |
+            udp-receive-rounds.csv
+            udp-receive-summary.csv
   tcp-receive:
     strategy:
       fail-fast: false
