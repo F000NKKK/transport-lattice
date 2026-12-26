@@ -208,6 +208,12 @@ fn gro_parser_validates_segment_metadata() {
         (*second).cmsg_type = UDP_GRO;
         (*second).cmsg_len = valid_len;
         ptr::write_unaligned(libc::CMSG_DATA(second).cast::<libc::c_int>(), 50);
+        (*header).cmsg_type = UDP_SEGMENT;
+        assert_eq!(gro_segment_size(&msg, 100).unwrap(), Some(50));
+        (*header).cmsg_type = UDP_GRO;
+        (*second).cmsg_type = UDP_SEGMENT;
+        assert_eq!(gro_segment_size(&msg, 100).unwrap(), Some(50));
+        (*second).cmsg_type = UDP_GRO;
         assert_eq!(
             gro_segment_size(&msg, 100).unwrap_err().kind(),
             io::ErrorKind::InvalidData
