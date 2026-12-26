@@ -279,13 +279,34 @@ fn batch_message_headers_reference_distinct_vectors() {
 pub(super) fn send_batch_linux(socket: &StdUdpSocket, packets: &[&[u8]]) -> io::Result<usize> {
     match packets.len() {
         0 => Ok(0),
-        1 => send_batch_sized::<1>(socket, packets),
+        1 => send_one_linux(socket, packets[0]),
         2 => send_batch_sized::<2>(socket, packets),
         3..=4 => send_batch_sized::<4>(socket, packets),
         5..=8 => send_batch_sized::<8>(socket, packets),
         9..=16 => send_batch_sized::<16>(socket, packets),
         17..=32 => send_batch_sized::<32>(socket, packets),
         _ => send_batch_sized::<64>(socket, packets),
+    }
+}
+
+// A singleton batch needs no message or iovec array.
+fn send_one_linux(socket: &StdUdpSocket, packet: &[u8]) -> io::Result<usize> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: the live socket and immutable packet remain valid for send.
+    let result = unsafe {
+        libc::send(
+            socket.as_raw_fd(),
+            packet.as_ptr().cast(),
+            packet.len(),
+            libc::MSG_DONTWAIT,
+        )
+    };
+    if result < 0 {
+        Err(io::Error::last_os_error())
+    } else if result as usize != packet.len() {
+        Err(io::ErrorKind::InvalidData.into())
+    } else {
+        Ok(1)
     }
 }
 
@@ -451,7 +472,7 @@ impl transport_lattice_backend_native::acceleration::UdpAcceleration for LinuxUd
     ) -> io::Result<usize> {
         match slots.len() {
             0 => Ok(0),
-            1 => recv_batch_sized::<1, _>(socket, slots),
+            1 => recv_one_linux(socket, &mut slots[0]),
             2 => recv_batch_sized::<2, _>(socket, slots),
             3..=4 => recv_batch_sized::<4, _>(socket, slots),
             5..=8 => recv_batch_sized::<8, _>(socket, slots),
@@ -467,7 +488,7 @@ impl transport_lattice_backend_native::acceleration::UdpAcceleration for LinuxUd
     ) -> io::Result<usize> {
         match slots.len() {
             0 => Ok(0),
-            1 => recv_batch_sized::<1, _>(socket, slots),
+            1 => recv_one_linux(socket, &mut slots[0]),
             2 => recv_batch_sized::<2, _>(socket, slots),
             3..=4 => recv_batch_sized::<4, _>(socket, slots),
             5..=8 => recv_batch_sized::<8, _>(socket, slots),
@@ -516,6 +537,99 @@ impl BatchSlot for transport_lattice_platform::acceleration::OwnedReceiveSlot {
         self.len = len.min(self.capacity());
         self.truncated = truncated;
     }
+}
+
+// Linux MSG_TRUNC returns the original datagram length even when the
+// destination is shorter. This preserves truncation without a message array.
+fn recv_one_linux<S: BatchSlot>(socket: &StdUdpSocket, slot: &mut S) -> io::Result<usize> {
+    use std::os::fd::AsRawFd;
+    let buffer = slot.writable();
+    let capacity = buffer.len();
+    // SAFETY: recv writes at most capacity bytes to the caller's live buffer.
+    // MSG_TRUNC may report a larger length, but does not write beyond capacity.
+    let result = unsafe {
+        libc::recv(
+            socket.as_raw_fd(),
+            buffer.as_mut_ptr().cast(),
+            capacity,
+            libc::MSG_DONTWAIT | libc::MSG_TRUNC,
+        )
+    };
+    if result < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let len = result as usize;
+    slot.complete(len.min(capacity), len > capacity);
+    Ok(1)
+}
+
+#[test]
+fn singleton_batch_preserves_datagram_boundaries_and_metadata() -> io::Result<()> {
+    use transport_lattice_backend_native::acceleration::UdpAcceleration;
+    use transport_lattice_platform::acceleration::{OwnedReceiveSlot, ReceiveSlot};
+
+    for address in ["127.0.0.1:0", "[::1]:0"] {
+        let receiver = StdUdpSocket::bind(address)?;
+        let sender = StdUdpSocket::bind(address)?;
+        sender.connect(receiver.local_addr()?)?;
+        receiver.connect(sender.local_addr()?)?;
+
+        for (packet, capacity) in [
+            (&b""[..], 0),
+            (&b"x"[..], 0),
+            (&b"abc"[..], 3),
+            (&b"abcde"[..], 3),
+            (&b""[..], 3),
+        ] {
+            let expected = &packet[..packet.len().min(capacity)];
+            let truncated = packet.len() > capacity;
+
+            let mut storage = [0; 3];
+            let mut borrowed = [ReceiveSlot {
+                buffer: &mut storage[..capacity],
+                len: 0,
+                truncated: false,
+            }];
+            assert_eq!(send_batch_linux(&sender, &[packet])?, 1);
+            assert_eq!(
+                LinuxUdpAcceleration::recv_batch(&receiver, &mut borrowed)?,
+                1
+            );
+            assert_eq!(&borrowed[0].buffer[..borrowed[0].len], expected);
+            assert_eq!(borrowed[0].truncated, truncated);
+            assert_eq!(
+                LinuxUdpAcceleration::recv_batch(&receiver, &mut borrowed)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::WouldBlock
+            );
+            assert_eq!(borrowed[0].len, expected.len());
+            assert_eq!(borrowed[0].truncated, truncated);
+
+            let mut owned = [OwnedReceiveSlot::from_storage(vec![0xa5; 8], capacity)?];
+            assert_eq!(send_batch_linux(&sender, &[packet])?, 1);
+            assert_eq!(
+                LinuxUdpAcceleration::recv_owned_batch(&receiver, &mut owned)?,
+                1
+            );
+            assert_eq!(owned[0].payload(), expected);
+            assert_eq!(owned[0].truncated, truncated);
+            assert!(
+                owned[0].storage_mut()[capacity..]
+                    .iter()
+                    .all(|&b| b == 0xa5)
+            );
+            assert_eq!(
+                LinuxUdpAcceleration::recv_owned_batch(&receiver, &mut owned)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::WouldBlock
+            );
+            assert_eq!(owned[0].payload(), expected);
+            assert_eq!(owned[0].truncated, truncated);
+        }
+    }
+    Ok(())
 }
 
 // Keep descriptor storage in the selected specialization, not the dispatcher.
