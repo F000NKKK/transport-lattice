@@ -91,6 +91,58 @@ jobs:
           cargo test --release -p transport-lattice-backend-linux udp_batch_send_benchmark -- --ignored --nocapture 2>&1 | tee udp-linux-send.log
           grep -E '^(family,payload_bytes,|127\.0\.0\.1:0,|\[::1\]:0,)' udp-linux-send.log > udp-linux-send.csv
           test "$(wc -l < udp-linux-send.csv)" -eq 145
+          python3 - <<'PY'
+          import csv
+          import itertools
+          import math
+          from pathlib import Path
+
+          families = ("127.0.0.1:0", "[::1]:0")
+          sizes = (64, 512, 1200)
+          operations = ("send", "borrowed", "owned")
+          paths = ("direct", "mmsg")
+          expected = {
+              (family, size, f"{operation}_{path}")
+              for family, size, operation, path in itertools.product(
+                  families, sizes, operations, paths
+              )
+          }
+          prefix = "singleton,"
+          lines = [
+              line.removeprefix(prefix)
+              for line in Path("udp-linux-send.log").read_text().splitlines()
+              if line.startswith(prefix)
+          ]
+          reader = csv.DictReader(lines)
+          fields = ["family", "payload_bytes", "mode", "median_ns", "min_ns", "max_ns"]
+          if reader.fieldnames != fields:
+              raise SystemExit("Invalid singleton benchmark header")
+          measurements = {}
+          for row in reader:
+              key = (row["family"], int(row["payload_bytes"]), row["mode"])
+              if key not in expected or key in measurements:
+                  raise SystemExit(f"Unexpected or duplicate singleton row: {key}")
+              median, low, high = (float(row[field]) for field in fields[3:])
+              if not (
+                  all(math.isfinite(value) for value in (median, low, high))
+                  and 0 < low <= median <= high
+              ):
+                  raise SystemExit(f"Invalid singleton timings: {key}")
+              measurements[key] = median
+          if measurements.keys() != expected:
+              raise SystemExit(f"Missing singleton rows: {expected - measurements.keys()}")
+
+          Path("udp-linux-singleton.csv").write_text("\n".join(lines) + "\n")
+          with Path("udp-linux-singleton-comparison.csv").open("w", newline="") as output:
+              writer = csv.writer(output)
+              writer.writerow(["family", "payload_bytes", "operation",
+                               "mmsg_median_ns", "direct_median_ns", "reduction_percent"])
+              for family, size, operation in itertools.product(families, sizes, operations):
+                  old = measurements[family, size, f"{operation}_mmsg"]
+                  new = measurements[family, size, f"{operation}_direct"]
+                  writer.writerow([family, size, operation, old, new,
+                                   f"{100 * (1 - new / old):.3f}"])
+          PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -98,6 +150,8 @@ jobs:
           path: |
             udp-linux-send.csv
             udp-linux-send.log
+            udp-linux-singleton.csv
+            udp-linux-singleton-comparison.csv
   udp-windows:
     runs-on: windows-latest
     timeout-minutes: 15
