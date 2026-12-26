@@ -11,6 +11,12 @@ pub trait UdpAcceleration: Send + Sync + 'static {
     /// Backend-owned state retained for the lifetime of a coalesced receiver.
     type CoalescedState: Send + Sync + 'static;
 
+    /// Whether a provider-created socket retains its connected peer.
+    ///
+    /// Opt in only if backend operations never reconnect the socket or expose
+    /// a clone that can change its peer. Adopted sockets are never cached.
+    const STABLE_CONNECTED_PEER: bool = false;
+
     /// Observes native support on the supplied socket.
     fn capabilities(_socket: &UdpSocket) -> UdpCapabilities {
         UdpCapabilities::empty()
@@ -92,4 +98,8 @@ pub struct NoUdpAcceleration;
 
 impl UdpAcceleration for NoUdpAcceleration {
     type CoalescedState = ();
+    const STABLE_CONNECTED_PEER: bool = true;
 }
+
+#[cfg(target_os = "linux")]
+pub use crate::sys::recv_connected_payload_linux;

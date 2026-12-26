@@ -415,6 +415,7 @@ pub struct LinuxUdpAcceleration;
 
 impl transport_lattice_backend_native::acceleration::UdpAcceleration for LinuxUdpAcceleration {
     type CoalescedState = ();
+    const STABLE_CONNECTED_PEER: bool = true;
 
     fn prepare_socket(socket: &StdUdpSocket) -> io::Result<()> {
         use std::{mem, os::fd::AsRawFd};
@@ -542,24 +543,9 @@ impl BatchSlot for transport_lattice_platform::acceleration::OwnedReceiveSlot {
 // Linux MSG_TRUNC returns the original datagram length even when the
 // destination is shorter. This preserves truncation without a message array.
 fn recv_one_linux<S: BatchSlot>(socket: &StdUdpSocket, slot: &mut S) -> io::Result<usize> {
-    use std::os::fd::AsRawFd;
-    let buffer = slot.writable();
-    let capacity = buffer.len();
-    // SAFETY: recv writes at most capacity bytes to the caller's live buffer.
-    // MSG_TRUNC may report a larger length, but does not write beyond capacity.
-    let result = unsafe {
-        libc::recv(
-            socket.as_raw_fd(),
-            buffer.as_mut_ptr().cast(),
-            capacity,
-            libc::MSG_DONTWAIT | libc::MSG_TRUNC,
-        )
-    };
-    if result < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let len = result as usize;
-    slot.complete(len.min(capacity), len > capacity);
+    use transport_lattice_backend_native::acceleration::recv_connected_payload_linux;
+    let (len, truncated) = recv_connected_payload_linux(socket, slot.writable())?;
+    slot.complete(len, truncated);
     Ok(1)
 }
 

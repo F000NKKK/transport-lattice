@@ -123,6 +123,37 @@ pub(crate) fn configure_darwin(socket: &TcpStream) -> io::Result<()> {
     Ok(())
 }
 
+/// Receives one connected Linux UDP datagram without decoding a peer address.
+/// Returns the initialized prefix length and whether the datagram was truncated.
+#[cfg(target_os = "linux")]
+#[inline]
+pub fn recv_connected_payload_linux(
+    socket: &UdpSocket,
+    buffer: &mut [u8],
+) -> io::Result<(usize, bool)> {
+    loop {
+        // SAFETY: recv writes at most buffer.len() bytes to the live buffer.
+        // Linux MSG_TRUNC reports the full datagram length without writing
+        // past the supplied capacity, including for zero-length buffers.
+        let result = unsafe {
+            libc::recv(
+                socket.as_raw_fd(),
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+                libc::MSG_DONTWAIT | libc::MSG_TRUNC,
+            )
+        };
+        if result >= 0 {
+            let len = result as usize;
+            return Ok((len.min(buffer.len()), len > buffer.len()));
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
 pub(crate) fn recv_datagram(socket: &UdpSocket, buffer: &mut [u8]) -> io::Result<ReceivedDatagram> {
     // SAFETY: sockaddr_storage is a C integer/byte storage type; zero is a
     // valid initial representation. The initialized buffer and address

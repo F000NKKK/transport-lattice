@@ -8,7 +8,10 @@ use transport_lattice_platform::{
     ConnectedUdpSocket as ConnectedContract, OwnedDatagram, ReceivedDatagram, UdpBind, UdpConnect,
 };
 
-use crate::{NativeProvider, sys::recv_datagram};
+use crate::{
+    NativeProvider,
+    sys::{recv_connected_datagram, recv_datagram},
+};
 
 use crate::acceleration::{NoUdpAcceleration, UdpAcceleration};
 use std::marker::PhantomData;
@@ -52,7 +55,7 @@ impl transport_lattice_platform::UdpSocket for UdpSocket {
     where
         B: AsRef<[u8]> + AsMut<[u8]> + Send + 'a,
     {
-        recv_owned_registered(&self.0, owner).await
+        recv_owned_registered(&self.0, owner, None).await
     }
 }
 
@@ -61,6 +64,7 @@ pub struct ConnectedUdpSocket<D = NoUdpAcceleration>(
     Registered<StdUdpSocket>,
     PhantomData<D>,
     UdpCapabilities,
+    Option<SocketAddr>,
 );
 
 impl<D: UdpAcceleration> UdpConnect for NativeProvider<D> {
@@ -72,10 +76,16 @@ impl<D: UdpAcceleration> UdpConnect for NativeProvider<D> {
         socket.connect(remote)?;
         D::prepare_socket(&socket)?;
         let capabilities = D::capabilities(&socket);
+        let peer = if cfg!(target_os = "linux") && D::STABLE_CONNECTED_PEER {
+            Some(socket.peer_addr()?)
+        } else {
+            None
+        };
         Ok(ConnectedUdpSocket(
             self.reactor.register(socket)?,
             PhantomData,
             capabilities,
+            peer,
         ))
     }
 }
@@ -99,27 +109,28 @@ impl<D: UdpAcceleration> ConnectedContract for ConnectedUdpSocket<D> {
 
     async fn recv(&self, buffer: &mut [u8]) -> io::Result<ReceivedDatagram> {
         self.0
-            .read_with(|socket| recv_datagram(socket, buffer))
+            .read_with(|socket| recv_connected_datagram(socket, buffer, self.3))
             .await
     }
     async fn recv_owned<'a, B>(&'a self, owner: B) -> io::Result<OwnedDatagram<B>>
     where
         B: AsRef<[u8]> + AsMut<[u8]> + Send + 'a,
     {
-        recv_owned_registered(&self.0, owner).await
+        recv_owned_registered(&self.0, owner, self.3).await
     }
 }
 
 async fn recv_owned_registered<B>(
     source: &Registered<StdUdpSocket>,
     owner: B,
+    peer: Option<SocketAddr>,
 ) -> io::Result<OwnedDatagram<B>>
 where
     B: AsRef<[u8]> + AsMut<[u8]> + Send,
 {
     source
         .read_owned(owner, |socket, buffer| {
-            let datagram = recv_datagram(socket, buffer)?;
+            let datagram = recv_connected_datagram(socket, buffer, peer)?;
             Ok((datagram.len, datagram))
         })
         .await
@@ -204,6 +215,7 @@ impl<D: UdpAcceleration> NativeProvider<D> {
             self.reactor.register(socket)?,
             PhantomData,
             capabilities,
+            None,
         ))
     }
 }

@@ -125,18 +125,42 @@ async fn owned_udp_exchange(provider: NativeProvider, local: SocketAddr) {
     }
 
     let connected = UdpConnect::connect(&provider, local, peer).await.unwrap();
-    sender
-        .send_to(b"abcd", connected.local_addr().unwrap())
-        .await
-        .unwrap();
-    let storage = vec![0xAA; 3].into_boxed_slice();
-    let pointer = storage.as_ptr();
-    let (bytes, received) = connected.recv_owned(storage).await.unwrap();
-    assert_eq!(received.peer, peer);
-    assert_eq!(received.len, 3);
-    assert!(received.truncated);
-    assert_eq!(bytes.as_ref(), b"abc");
-    assert_eq!(bytes.as_ref().as_ptr(), pointer);
+    for (payload, expected_len, truncated) in [
+        (&b"abc"[..], 3, false),
+        (&b"abcd"[..], 3, true),
+        (&b""[..], 0, false),
+    ] {
+        let local = connected.local_addr().unwrap();
+        sender.send_to(payload, local).await.unwrap();
+        let mut borrowed = [0; 3];
+        let received = connected.recv(&mut borrowed).await.unwrap();
+        assert_eq!(received.peer, peer);
+        assert_eq!(received.len, expected_len);
+        assert_eq!(received.truncated, truncated);
+        assert_eq!(&borrowed[..expected_len], &payload[..expected_len]);
+
+        sender.send_to(payload, local).await.unwrap();
+        let storage = vec![0xAA; 3].into_boxed_slice();
+        let pointer = storage.as_ptr();
+        let (bytes, received) = connected.recv_owned(storage).await.unwrap();
+        assert_eq!(received.peer, peer);
+        assert_eq!(received.len, expected_len);
+        assert_eq!(received.truncated, truncated);
+        assert_eq!(bytes.as_ref(), &payload[..expected_len]);
+        assert_eq!(bytes.as_ref().as_ptr(), pointer);
+    }
+
+    #[cfg(target_os = "linux")]
+    for payload in [&b""[..], &b"x"[..]] {
+        sender
+            .send_to(payload, connected.local_addr().unwrap())
+            .await
+            .unwrap();
+        let received = connected.recv(&mut []).await.unwrap();
+        assert_eq!(received.peer, peer);
+        assert_eq!(received.len, 0);
+        assert_eq!(received.truncated, !payload.is_empty());
+    }
 }
 
 #[test]
@@ -205,6 +229,39 @@ fn connected_udp_filters_unrelated_peers_and_reports_truncation() {
             let empty = client.recv(&mut buffer).await.unwrap();
             assert_eq!(empty.len, 0);
             assert!(!empty.truncated);
+        })
+        .unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn adopted_udp_observes_peer_changes_instead_of_caching_address() {
+    use std::net::UdpSocket;
+
+    let reactor = Reactor::new().unwrap();
+    let provider = NativeProvider::<crate::acceleration::NoUdpAcceleration>::new(reactor.clone());
+    reactor
+        .block_on_until(Instant::now() + Duration::from_secs(5), async {
+            for address in ["127.0.0.1:0", "[::1]:0"] {
+                let first = UdpSocket::bind(address).unwrap();
+                let second = UdpSocket::bind(address).unwrap();
+                let socket = UdpSocket::bind(address).unwrap();
+                socket.connect(first.local_addr().unwrap()).unwrap();
+                let alias = socket.try_clone().unwrap();
+                let connected = provider.adopt_connected_udp(socket).unwrap();
+
+                alias.connect(second.local_addr().unwrap()).unwrap();
+                let peer = second.local_addr().unwrap();
+                assert_eq!(connected.peer_addr().unwrap(), peer);
+                second
+                    .send_to(b"abc", connected.local_addr().unwrap())
+                    .unwrap();
+                let (bytes, received) = connected.recv_owned([0; 2]).await.unwrap();
+                assert_eq!(bytes.as_ref(), b"ab");
+                assert_eq!(received.peer, peer);
+                assert_eq!(received.len, 2);
+                assert!(received.truncated);
+            }
         })
         .unwrap();
 }
