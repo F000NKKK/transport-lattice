@@ -162,6 +162,10 @@ operation code in the native support crate. The platform-specific syscall
 modules own address encoding, nonblocking connect and datagram truncation.
 Async Lattice owns readiness, deadlines, scheduling and wakeups. The
 transport backends do not introduce a runtime or detached I/O threads.
+A native TCP connection implements the existing Async Lattice read/write
+traits directly for sequential I/O. Only explicit split allocates the shared
+registered-socket owner for independently movable halves; both paths use the
+same native I/O helpers. The portable provider contract is unchanged.
 
 ## Executable Transport workspace boundaries
 

@@ -132,8 +132,8 @@ The `tcp-capacity` comparison uses the same standard sender and 256 writes of
 8192 or 65536 bytes, with reusable receive capacities of 8192 or 65536 bytes
 for both Lattice and Tokio 1.55.0. The socket setup and sender preparation
 are excluded; the timed region starts before the common sender gate and
-ends at EOF, including payload validation. Eight rounds rotate all four
-mode combinations. It records successful nonempty read operations and
+ends at EOF, including payload validation. Twelve rounds rotate all six
+mode combinations (split Lattice, direct Lattice and Tokio at both capacities). It records successful nonempty read operations and
 maximum bytes returned in one read, not syscall counts (readiness retries
 may perform additional syscalls). Allocation identity and payload contents
 are checked. Results are loopback stream measurements, not physical network
@@ -144,5 +144,16 @@ cargo run --release --manifest-path benchmarks/tokio-receive/Cargo.toml --bin tc
 python benchmarks/tokio-receive/summarize_capacity.py tcp-capacity-rounds.csv tcp-capacity-summary.csv
 ```
 
-All 64 paired rows are checked before summarization. Cross-platform results
-are pending.
+All 144 round rows are checked before summarization. The original split-only
+comparison at commit `ba3f1d2` completed on both Linux runners in
+[Performance run 51948121124](https://github.com/F000NKKK/transport-lattice/actions/runs/51948121124).
+For 65536-byte writes, increasing receive capacity from 8192 to 65536 bytes
+reduced the median successful nonempty read count from 2114 to 288 on x86-64
+and to 296 on ARM64. At matched 65536-byte capacity, Lattice's median paired
+time reduction relative to Tokio was 2.6% and 5.8%, respectively.
+
+The native direct mode now uses the concrete TCP connection's AsyncRead and
+AsyncWrite implementations without calling split. This omits the split
+owner allocation; both modes use the same receive and write helpers.
+The benchmark times steady-state receive, not split construction or memory
+allocation. The direct-vs-split performance results are pending.

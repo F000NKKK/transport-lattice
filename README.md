@@ -57,6 +57,8 @@ helper advances the descriptors and retries without flattening the data.
 Native TCP reads append into the full available spare capacity of caller-owned
 buffers, without imposing an internal 8 KiB chunk limit or allocating storage.
 Short reads and EOF retain their usual stream semantics.
+A concrete native TCP connection implements AsyncRead and AsyncWrite directly
+for sequential I/O; split only when both halves need independent owners.
 
 ## 🛠️ Development
 

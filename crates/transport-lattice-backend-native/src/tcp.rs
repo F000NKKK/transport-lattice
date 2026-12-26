@@ -11,6 +11,10 @@ use transport_lattice_platform::{TcpBind, TcpConnection as ConnectionContract, T
 use crate::NativeProvider;
 
 /// Connected native TCP socket.
+///
+/// Use the Async Lattice read and write traits directly for sequential I/O
+/// without allocating the shared owner used by `split`. Split only when
+/// independently owned reader and writer tasks are required.
 pub struct TcpConnection(Registered<TcpStream>);
 
 /// Native TCP listener.
@@ -41,36 +45,71 @@ impl ConnectionContract for TcpConnection {
     }
 }
 
+async fn read_append(socket: &Registered<TcpStream>, buffer: &mut Vec<u8>) -> io::Result<usize> {
+    let start = buffer.len();
+    if start == buffer.capacity() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    socket
+        .read_with(|socket| {
+            let count = crate::sys::recv_stream(socket, buffer.spare_capacity_mut())?;
+            // SAFETY: recv_stream initializes exactly the returned prefix.
+            unsafe { buffer.set_len(start + count) };
+            Ok(count)
+        })
+        .await
+}
+
+async fn write_stream(socket: &Registered<TcpStream>, buffer: &[u8]) -> io::Result<usize> {
+    socket.write_with(|mut socket| socket.write(buffer)).await
+}
+
+async fn write_vectored(
+    socket: &Registered<TcpStream>,
+    buffers: &[IoSlice<'_>],
+) -> io::Result<usize> {
+    // Leading empty descriptors must not consume the OS iovec budget.
+    let Some(first) = buffers.iter().position(|buffer| !buffer.is_empty()) else {
+        return Ok(0);
+    };
+    socket
+        .write_with(|mut socket| socket.write_vectored(&buffers[first..]))
+        .await
+}
+
+impl AsyncRead for TcpConnection {
+    async fn read_append(&mut self, buffer: &mut Vec<u8>) -> io::Result<usize> {
+        read_append(&self.0, buffer).await
+    }
+}
+
+impl AsyncWrite for TcpConnection {
+    async fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        write_stream(&self.0, buffer).await
+    }
+
+    async fn write_vectored<'a>(&'a mut self, buffers: &'a [IoSlice<'a>]) -> io::Result<usize> {
+        write_vectored(&self.0, buffers).await
+    }
+
+    async fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 impl AsyncRead for TcpReadHalf {
     async fn read_append(&mut self, buffer: &mut Vec<u8>) -> io::Result<usize> {
-        let start = buffer.len();
-        if start == buffer.capacity() {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        self.0
-            .read_with(|socket| {
-                let count = crate::sys::recv_stream(socket, buffer.spare_capacity_mut())?;
-                // SAFETY: recv_stream initializes exactly the returned prefix.
-                unsafe { buffer.set_len(start + count) };
-                Ok(count)
-            })
-            .await
+        read_append(&self.0, buffer).await
     }
 }
 
 impl AsyncWrite for TcpWriteHalf {
     async fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        self.0.write_with(|mut socket| socket.write(buffer)).await
+        write_stream(&self.0, buffer).await
     }
 
     async fn write_vectored<'a>(&'a mut self, buffers: &'a [IoSlice<'a>]) -> io::Result<usize> {
-        // Leading empty descriptors must not consume the OS iovec budget.
-        let Some(first) = buffers.iter().position(|buffer| !buffer.is_empty()) else {
-            return Ok(0);
-        };
-        self.0
-            .write_with(|mut socket| socket.write_vectored(&buffers[first..]))
-            .await
+        write_vectored(&self.0, buffers).await
     }
 
     async fn flush(&mut self) -> io::Result<()> {

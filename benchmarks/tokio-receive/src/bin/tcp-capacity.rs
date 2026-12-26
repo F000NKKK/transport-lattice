@@ -58,7 +58,34 @@ impl Stats {
     }
 }
 
-fn native_sample(size: usize, capacity: usize) -> Stats {
+async fn native_receive(
+    mut reader: impl AsyncRead,
+    size: usize,
+    capacity: usize,
+    gate: Sender<()>,
+    ready: Receiver<()>,
+    handle: JoinHandle<()>,
+) -> Stats {
+    let mut buffer = Vec::with_capacity(capacity);
+    assert_eq!(buffer.capacity(), capacity);
+    let pointer = buffer.as_ptr();
+    let mut stats = Stats::default();
+    ready.recv_timeout(DEADLINE).unwrap();
+    let start = Instant::now();
+    gate.send(()).unwrap();
+    loop {
+        let count = reader.read_append(&mut buffer).await.unwrap();
+        if count == 0 {
+            break;
+        }
+        stats.record(count, &buffer);
+        assert_eq!(buffer.as_ptr(), pointer);
+        buffer.clear();
+    }
+    stats.finish(start, size, handle)
+}
+
+fn native_sample(size: usize, capacity: usize, direct: bool) -> Stats {
     let reactor = Reactor::new().unwrap();
     let provider: NativeProvider = NativeProvider::new(reactor.clone());
     reactor
@@ -67,24 +94,13 @@ fn native_sample(size: usize, capacity: usize) -> Stats {
                 .await
                 .unwrap();
             let (gate, ready, handle) = sender(listener.local_addr().unwrap(), size);
-            let (mut reader, _) = listener.accept().await.unwrap().split();
-            let mut buffer = Vec::with_capacity(capacity);
-            assert_eq!(buffer.capacity(), capacity);
-            let pointer = buffer.as_ptr();
-            let mut stats = Stats::default();
-            ready.recv_timeout(DEADLINE).unwrap();
-            let start = Instant::now();
-            gate.send(()).unwrap();
-            loop {
-                let count = reader.read_append(&mut buffer).await.unwrap();
-                if count == 0 {
-                    break;
-                }
-                stats.record(count, &buffer);
-                assert_eq!(buffer.as_ptr(), pointer);
-                buffer.clear();
+            let connection = listener.accept().await.unwrap();
+            if direct {
+                native_receive(connection, size, capacity, gate, ready, handle).await
+            } else {
+                let (reader, _) = connection.split();
+                native_receive(reader, size, capacity, gate, ready, handle).await
             }
-            stats.finish(start, size, handle)
         })
         .unwrap()
 }
@@ -127,18 +143,20 @@ fn main() {
     println!("write_bytes,capacity,round,implementation,ns_per_byte,reads,max_read_bytes");
     let modes = [
         (8192, "lattice"),
+        (8192, "lattice-direct"),
         (8192, "tokio"),
         (65536, "lattice"),
+        (65536, "lattice-direct"),
         (65536, "tokio"),
     ];
     for size in [8192, 65536] {
-        for round in 0..8 {
+        for round in 0..12 {
             for index in 0..modes.len() {
                 let (capacity, implementation) = modes[(round + index) % modes.len()];
-                let sample = if implementation == "lattice" {
-                    native_sample(size, capacity)
-                } else {
-                    tokio_sample(size, capacity)
+                let sample = match implementation {
+                    "lattice" => native_sample(size, capacity, false),
+                    "lattice-direct" => native_sample(size, capacity, true),
+                    _ => tokio_sample(size, capacity),
                 };
                 println!(
                     "{size},{capacity},{round},{implementation},{:.6},{},{}",

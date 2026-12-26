@@ -40,6 +40,66 @@ fn tcp_loopback_splits_without_copying_payload() {
 }
 
 #[test]
+fn tcp_unsplit_read_write_cancel_and_eof() {
+    use async_lattice::io::{AsyncWrite, write_all_vectored};
+    use std::{
+        future::Future,
+        io::IoSlice,
+        task::{Context, Poll, Waker},
+    };
+
+    let reactor = Reactor::new().unwrap();
+    let provider = NativeProvider::<crate::acceleration::NoUdpAcceleration>::new(reactor.clone());
+    reactor
+        .block_on_until(Instant::now() + Duration::from_secs(5), async {
+            for local in ["127.0.0.1:0", "[::1]:0"] {
+                let listener = TcpBind::bind(&provider, local.parse().unwrap())
+                    .await
+                    .unwrap();
+                let mut client = TcpConnector::connect(&provider, listener.local_addr().unwrap())
+                    .await
+                    .unwrap();
+                let mut server = listener.accept().await.unwrap();
+                assert_eq!(server.peer_addr().unwrap(), client.local_addr().unwrap());
+                let mut bytes = Vec::with_capacity(16);
+                bytes.extend_from_slice(b"old");
+                let pointer = bytes.as_ptr();
+                {
+                    let mut pending = std::pin::pin!(server.read_append(&mut bytes));
+                    let mut context = Context::from_waker(Waker::noop());
+                    assert!(matches!(pending.as_mut().poll(&mut context), Poll::Pending));
+                }
+                assert_eq!(&bytes, b"old");
+                assert_eq!(client.write_vectored(&[]).await.unwrap(), 0);
+                assert_eq!(
+                    client.write_vectored(&[IoSlice::new(b"")]).await.unwrap(),
+                    0
+                );
+                let mut slices = [IoSlice::new(b"ab"), IoSlice::new(b"cd")];
+                write_all_vectored(&mut client, &mut slices).await.unwrap();
+                client.flush().await.unwrap();
+                while bytes.len() < 7 {
+                    assert_ne!(server.read_append(&mut bytes).await.unwrap(), 0);
+                }
+                assert_eq!(&bytes, b"oldabcd");
+                assert_eq!(bytes.as_ptr(), pointer);
+                write_all(&mut server, b"ack").await.unwrap();
+                let mut reply = Vec::with_capacity(16);
+                while reply.len() < 3 {
+                    assert_ne!(client.read_append(&mut reply).await.unwrap(), 0);
+                }
+                assert_eq!(&reply, b"ack");
+                // No split owner keeps the socket open after dropping it.
+                drop(client);
+                assert_eq!(server.read_append(&mut bytes).await.unwrap(), 0);
+                assert_eq!(&bytes, b"oldabcd");
+                assert_eq!(bytes.as_ptr(), pointer);
+            }
+        })
+        .unwrap();
+}
+
+#[test]
 fn tcp_large_append_preserves_prefix_owner_and_eof() {
     use std::{io::Write, net::TcpStream, thread};
 
