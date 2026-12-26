@@ -154,10 +154,55 @@ pub fn recv_connected_payload_linux(
     }
 }
 
+#[cfg(target_os = "linux")]
+#[inline]
 pub(crate) fn recv_datagram(socket: &UdpSocket, buffer: &mut [u8]) -> io::Result<ReceivedDatagram> {
+    // SAFETY: zero is a valid initial sockaddr_storage representation.
+    let mut address: libc::sockaddr_storage = unsafe { zeroed() };
+    loop {
+        // Reset the in/out address length on every attempt, including EINTR.
+        let mut address_len = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+        // SAFETY: recvfrom writes at most buffer.len() bytes to the exclusive
+        // buffer and at most address_len bytes to aligned address storage.
+        // Linux MSG_TRUNC returns the full UDP datagram length, not the
+        // number of copied bytes, even with a zero-length destination.
+        let result = unsafe {
+            libc::recvfrom(
+                socket.as_raw_fd(),
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+                libc::MSG_DONTWAIT | libc::MSG_TRUNC,
+                (&raw mut address).cast(),
+                &raw mut address_len,
+            )
+        };
+        if result >= 0 {
+            let len = result as usize;
+            return Ok(ReceivedDatagram {
+                peer: decode_address(&address, address_len)?,
+                len: len.min(buffer.len()),
+                truncated: len > buffer.len(),
+            });
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn recv_datagram(socket: &UdpSocket, buffer: &mut [u8]) -> io::Result<ReceivedDatagram> {
+    recv_datagram_message(socket, buffer)
+}
+
+// Darwin needs the output MSG_TRUNC flag; keep the same path as an A/B
+// reference on Linux tests, without compiling it into the Linux library.
+#[cfg(any(target_os = "macos", test))]
+fn recv_datagram_message(socket: &UdpSocket, buffer: &mut [u8]) -> io::Result<ReceivedDatagram> {
     // SAFETY: sockaddr_storage is a C integer/byte storage type; zero is a
     // valid initial representation. The initialized buffer and address
-    // storage remain valid and exclusively borrowed throughout recvfrom.
+    // storage remain valid and exclusively borrowed throughout recvmsg.
     let mut address: libc::sockaddr_storage = unsafe { zeroed() };
     let mut iov = libc::iovec {
         iov_base: buffer.as_mut_ptr().cast(),
@@ -179,6 +224,7 @@ pub(crate) fn recv_datagram(socket: &UdpSocket, buffer: &mut [u8]) -> io::Result
     })
 }
 
+#[cfg(any(target_os = "macos", test))]
 // SAFETY: message must point to live writable buffers of the declared lengths.
 unsafe fn recv_message(socket: &UdpSocket, message: &mut libc::msghdr) -> io::Result<usize> {
     let name_capacity = message.msg_namelen;
@@ -276,5 +322,128 @@ pub(crate) fn recv_stream(
         if error.kind() != io::ErrorKind::Interrupted {
             return Err(error);
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn udp_recvfrom_matches_recvmsg_metadata_and_boundaries() {
+        let reactor = Reactor::new().unwrap();
+        reactor
+            .block_on_until(Instant::now() + Duration::from_secs(5), async {
+                for local in ["127.0.0.1:0", "[::1]:0"] {
+                    let receiver = UdpSocket::bind(local).unwrap();
+                    receiver.set_nonblocking(true).unwrap();
+                    let address = receiver.local_addr().unwrap();
+                    let receiver = reactor.register(receiver).unwrap();
+                    let sender = UdpSocket::bind(local).unwrap();
+                    let peer = sender.local_addr().unwrap();
+                    for payload in [&b""[..], &b"x"[..], &b"abc"[..], &b"abcdef"[..]] {
+                        for capacity in [0, 1, 3, 6, 8] {
+                            for direct in [true, false] {
+                                let mut storage = [0xa5; 10];
+                                let buffer = &mut storage[1..1 + capacity];
+                                assert_eq!(
+                                    sender.send_to(payload, address).unwrap(),
+                                    payload.len()
+                                );
+                                let received = if direct {
+                                    receiver
+                                        .read_with(|socket| recv_datagram(socket, buffer))
+                                        .await
+                                        .unwrap()
+                                } else {
+                                    receiver
+                                        .read_with(|socket| recv_datagram_message(socket, buffer))
+                                        .await
+                                        .unwrap()
+                                };
+                                let len = payload.len().min(capacity);
+                                assert_eq!(
+                                    received,
+                                    ReceivedDatagram {
+                                        peer,
+                                        len,
+                                        truncated: payload.len() > capacity,
+                                    }
+                                );
+                                assert_eq!(&storage[1..1 + len], &payload[..len]);
+                                assert_eq!(storage[0], 0xa5);
+                                assert!(storage[1 + len..].iter().all(|&byte| byte == 0xa5));
+                                assert_eq!(
+                                    recv_datagram(receiver.get_ref(), &mut storage)
+                                        .unwrap_err()
+                                        .kind(),
+                                    io::ErrorKind::WouldBlock
+                                );
+                            }
+                        }
+                    }
+                }
+            })
+            .unwrap();
+    }
+
+    #[test]
+    #[ignore = "paired native UDP syscall benchmark"]
+    fn udp_recvfrom_benchmark() {
+        const WARMUP: usize = 100;
+        const ITERATIONS: usize = 1000;
+        let reactor = Reactor::new().unwrap();
+        println!("family,payload_bytes,round,mode,mean_ns");
+        reactor
+            .block_on_until(Instant::now() + Duration::from_secs(60), async {
+                for (family, local) in [("ipv4", "127.0.0.1:0"), ("ipv6", "[::1]:0")] {
+                    let receiver = UdpSocket::bind(local).unwrap();
+                    receiver.set_nonblocking(true).unwrap();
+                    let address = receiver.local_addr().unwrap();
+                    let receiver = reactor.register(receiver).unwrap();
+                    let sender = UdpSocket::bind(local).unwrap();
+                    let peer = sender.local_addr().unwrap();
+                    for size in [64, 512, 1200] {
+                        let mut payload = vec![42; size];
+                        let mut buffer = [0; 2048];
+                        for round in 0..8 {
+                            for mode in [round % 2, 1 - round % 2] {
+                                let mut elapsed = Duration::ZERO;
+                                for index in 0..WARMUP + ITERATIONS {
+                                    payload[..8].copy_from_slice(&(index as u64).to_le_bytes());
+                                    assert_eq!(sender.send_to(&payload, address).unwrap(), size);
+                                    let start = Instant::now();
+                                    let received = if mode == 0 {
+                                        receiver
+                                            .read_with(|socket| recv_datagram(socket, &mut buffer))
+                                            .await
+                                            .unwrap()
+                                    } else {
+                                        receiver
+                                            .read_with(|socket| {
+                                                recv_datagram_message(socket, &mut buffer)
+                                            })
+                                            .await
+                                            .unwrap()
+                                    };
+                                    let duration = start.elapsed();
+                                    assert_eq!(received.len, size);
+                                    assert_eq!(received.peer, peer);
+                                    assert!(!received.truncated);
+                                    assert_eq!(&buffer[..size], payload.as_slice());
+                                    if index >= WARMUP {
+                                        elapsed += duration;
+                                    }
+                                }
+                                let mean = elapsed.as_secs_f64() * 1e9 / ITERATIONS as f64;
+                                let name = ["recvfrom", "recvmsg"][mode];
+                                println!("{family},{size},{round},{name},{mean:.3}");
+                            }
+                        }
+                    }
+                }
+            })
+            .unwrap();
     }
 }

@@ -56,6 +56,19 @@ jobs:
           cargo test -p transport-lattice-backend-linux udp_batch_receive_preserves_boundaries_and_truncation
           cargo test -p transport-lattice-backend-linux owned_udp_batch_receive_reuses_storage_and_preserves_boundaries
           cargo test -p transport-lattice-backend-linux udp_singleton_batch_preserves_metadata_on_would_block
+      - name: Compare direct Linux recvfrom and recvmsg
+        run: |
+          set -o pipefail
+          cargo test -p transport-lattice-backend-native udp_recvfrom_matches_recvmsg_metadata_and_boundaries
+          cargo test --release -p transport-lattice-backend-native udp_recvfrom_benchmark -- --ignored --nocapture 2>&1 | tee udp-recvfrom.log
+          python benchmarks/udp-receive/summarize_recvfrom.py udp-recvfrom.log udp-recvfrom-summary.csv
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: udp-recvfrom-${{ matrix.os }}
+          path: |
+            udp-recvfrom.log
+            udp-recvfrom-summary.csv
       - name: Compare ordinary UDP and GSO loopback
         run: |
           set -o pipefail

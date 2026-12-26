@@ -77,4 +77,29 @@ The summary rejects missing, duplicate, nonfinite or invalid rows and reports
 the median and range of per-round means plus median paired time reduction.
 This is receive-after-send cost (including readiness if needed), not
 packet-latency percentiles, transmit throughput, a saturation benchmark or
-a complete runtime comparison. Results are pending platform CI.
+a complete runtime comparison. Baseline: [Performance run 51946975935](https://github.com/F000NKKK/transport-lattice/actions/runs/51946975935)
+at commit `417a3a9`. All 48 scenario comparisons completed. The table
+shows the range of median paired time reductions over six scenarios
+per socket mode (positive means less receive time for Lattice).
+
+| Runner | Unconnected | Connected |
+| --- | ---: | ---: |
+| Linux x86-64 | -13.8% to -10.8% | +3.9% to +5.2% |
+| Linux ARM64 | -4.8% to -2.2% | +3.4% to +6.2% |
+| Windows x86-64 | +8.1% to +14.1% | +3.0% to +8.7% |
+| macOS | -18.1% to -2.5% | -29.7% to -4.9% |
+
+These are single-datagram receive-after-send results from one CI run, not
+general runtime or end-to-end throughput claims.
+
+## Linux unconnected receive syscall experiment
+
+Linux now uses `recvfrom(MSG_TRUNC)` instead of preparing a single-iovec
+`recvmsg` on the ordinary native UDP path. The full datagram length reported
+by Linux is bounded by the destination length before returning metadata.
+The source endpoint and truncation indication are preserved, including
+zero-length buffers. Darwin and Windows keep their existing syscall paths.
+A same-socket, same-reactor A/B test compares both Linux paths over eight
+alternating rounds of 1000 operations with 100 warmup operations per round.
+CI validates all 96 rows and reports paired median time reductions. No
+speedup is claimed until the experiment completes.
