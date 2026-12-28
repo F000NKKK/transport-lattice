@@ -233,3 +233,39 @@ ulimit -n 8192
 cargo run --release --manifest-path benchmarks/tokio-receive/Cargo.toml --bin tcp-scale > tcp-scale-rounds.csv
 python benchmarks/tokio-receive/summarize_concurrency.py tcp-scale-rounds.csv tcp-scale-summary.csv --scale
 ```
+
+### Scale baseline
+
+Both Linux jobs in [run 51955220275](https://github.com/F000NKKK/transport-lattice/actions/runs/51955220275)
+completed all six scenarios per architecture. Median paired throughput
+changes versus Tokio, for 1000 simultaneous connections:
+
+| Runner | Payload | Lattice echoes/s (median) | Tokio echoes/s (median) | Paired throughput gain |
+| --- | ---: | ---: | ---: | ---: |
+| Linux x86-64 | 64 | 99,736 | 129,882 | -23.1% |
+| Linux x86-64 | 1200 | 88,809 | 114,105 | -21.5% |
+| Linux ARM64 | 64 | 188,398 | 266,547 | -29.4% |
+| Linux ARM64 | 1200 | 180,609 | 250,653 | -27.8% |
+
+All six scenarios on each architecture had lower throughput than Tokio.
+No cause is inferred from these end-to-end timings.
+
+### Linux server syscall audit
+
+The `tcp-syscalls` CI job separates the server and client into different
+processes and traces only server threads via `strace -f -c`. Both runtimes
+receive 100 connections with 64-byte echoes, 20 warmup and 100 measured
+exchanges per connection. The client verifies 10,000 measured replies;
+the server must finish all 12,000 exchanges successfully.
+
+The audit checks the hypothesis of excessive epoll interest changes in the
+Async Lattice reactor. It reports syscall counts normalized per total echo
+(including warmup); setup, teardown and wake-fd activity are included.
+This is a diagnostic count, not the untraced timing benchmark. Traced
+timings are not compared, and traced scheduling can change syscall counts.
+Results are pending.
+
+```sh
+cargo build --release --manifest-path benchmarks/tokio-receive/Cargo.toml --bin tcp-scale
+python benchmarks/tokio-receive/profile_tcp_scale.py benchmarks/tokio-receive/target/release/tcp-scale tcp-profile
+```

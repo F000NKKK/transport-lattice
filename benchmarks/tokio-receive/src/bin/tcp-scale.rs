@@ -1,5 +1,6 @@
 //! Scalable TCP echo with one shared asynchronous client driver.
 use std::{
+    io::Write,
     net::SocketAddr,
     num::NonZeroUsize,
     sync::{Arc, mpsc},
@@ -167,7 +168,39 @@ fn percentile(sorted: &[u64], percent: usize) -> u64 {
     sorted[(sorted.len() * percent).div_ceil(100) - 1]
 }
 
+// These modes let the Linux profiler trace only the server process, not the
+// client runtime. Normal paired runs keep their original workload.
+fn profile_mode() -> bool {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.is_empty() {
+        return false;
+    }
+    const COUNT: usize = 100;
+    const SIZE: usize = 64;
+    match args.as_slice() {
+        [flag, implementation] if flag == "--profile-server" => {
+            let server = match implementation.as_str() {
+                "lattice" => native_server(COUNT, SIZE),
+                "tokio" => tokio_server(COUNT, SIZE),
+                _ => panic!("unknown server implementation"),
+            };
+            println!("{}", server.address);
+            std::io::stdout().flush().unwrap();
+            server.handle.join().unwrap();
+        }
+        [flag, endpoint] if flag == "--profile-client" => {
+            let measurement = clients(endpoint.parse().unwrap(), COUNT, SIZE);
+            println!("completed={}", measurement.samples.len());
+        }
+        _ => panic!("expected --profile-server lattice|tokio or --profile-client ADDRESS"),
+    }
+    true
+}
+
 fn main() {
+    if profile_mode() {
+        return;
+    }
     println!(
         "connections,payload_bytes,round,implementation,completed,elapsed_ns,p50_ns,p95_ns,p99_ns"
     );

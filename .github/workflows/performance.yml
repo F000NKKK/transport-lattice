@@ -408,6 +408,35 @@ jobs:
           path: |
             tcp-scale-rounds.csv
             tcp-scale-summary.csv
+  tcp-syscalls:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100"
+      - name: Install Linux syscall profiler if needed
+        run: |
+          if ! command -v strace; then
+            sudo apt-get update
+            sudo apt-get install -y strace
+          fi
+          strace -V
+      - name: Profile server syscalls only
+        run: |
+          export CARGO_TARGET_DIR="$PWD/target/profile"
+          cargo build --release --manifest-path benchmarks/tokio-receive/Cargo.toml --bin tcp-scale
+          python benchmarks/tokio-receive/profile_tcp_scale.py "$CARGO_TARGET_DIR/release/tcp-scale" tcp-profile
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tcp-syscalls-${{ matrix.os }}
+          path: tcp-profile/
   codegen:
     strategy:
       fail-fast: false
