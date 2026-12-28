@@ -103,7 +103,7 @@ struct Measurement {
     samples: Vec<u64>,
 }
 
-fn clients(address: SocketAddr, count: usize, size: usize) -> Measurement {
+fn clients(address: SocketAddr, count: usize, size: usize, pause: Duration) -> Measurement {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -128,6 +128,9 @@ fn clients(address: SocketAddr, count: usize, size: usize) -> Measurement {
                         if index == WARMUP {
                             ready.wait().await;
                             go.wait().await;
+                        }
+                        if !pause.is_zero() {
+                            tokio::time::sleep(pause).await;
                         }
                         payload[8..16].copy_from_slice(&(index as u64).to_le_bytes());
                         let start = Instant::now();
@@ -175,24 +178,32 @@ fn profile_mode() -> bool {
     if args.is_empty() {
         return false;
     }
-    const COUNT: usize = 100;
+    let [flag, target, workload] = args.as_slice() else {
+        panic!("expected --profile-server|--profile-client TARGET dense|sparse|cpu");
+    };
+    let (count, pause) = match workload.as_str() {
+        "dense" => (100, Duration::ZERO),
+        "sparse" => (1, Duration::from_millis(5)),
+        "cpu" => (1000, Duration::ZERO),
+        _ => panic!("unknown profile workload"),
+    };
     const SIZE: usize = 64;
-    match args.as_slice() {
-        [flag, implementation] if flag == "--profile-server" => {
-            let server = match implementation.as_str() {
-                "lattice" => native_server(COUNT, SIZE),
-                "tokio" => tokio_server(COUNT, SIZE),
+    match flag.as_str() {
+        "--profile-server" => {
+            let server = match target.as_str() {
+                "lattice" => native_server(count, SIZE),
+                "tokio" => tokio_server(count, SIZE),
                 _ => panic!("unknown server implementation"),
             };
             println!("{}", server.address);
             std::io::stdout().flush().unwrap();
             server.handle.join().unwrap();
         }
-        [flag, endpoint] if flag == "--profile-client" => {
-            let measurement = clients(endpoint.parse().unwrap(), COUNT, SIZE);
+        "--profile-client" => {
+            let measurement = clients(target.parse().unwrap(), count, SIZE, pause);
             println!("completed={}", measurement.samples.len());
         }
-        _ => panic!("expected --profile-server lattice|tokio or --profile-client ADDRESS"),
+        _ => panic!("unknown profile mode"),
     }
     true
 }
@@ -213,7 +224,7 @@ fn main() {
                     } else {
                         ("tokio", tokio_server(count, size))
                     };
-                    let mut measurement = clients(server.address, count, size);
+                    let mut measurement = clients(server.address, count, size, Duration::ZERO);
                     server.handle.join().unwrap();
                     measurement.samples.sort_unstable();
                     println!(

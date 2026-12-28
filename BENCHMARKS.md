@@ -263,9 +263,21 @@ Async Lattice reactor. It reports syscall counts normalized per total echo
 (including warmup); setup, teardown and wake-fd activity are included.
 This is a diagnostic count, not the untraced timing benchmark. Traced
 timings are not compared, and traced scheduling can change syscall counts.
-Results are pending.
+The [initial run](https://github.com/F000NKKK/transport-lattice/actions/runs/52359807334)
+reported 211 vs 203 epoll_ctl calls on x86-64 and 209 vs 203 on ARM64
+(Lattice vs Tokio). This dense traced workload does not establish that
+interest churn explains the untraced throughput gap.
 
 ```sh
 cargo build --release --manifest-path benchmarks/tokio-receive/Cargo.toml --bin tcp-scale
 python benchmarks/tokio-receive/profile_tcp_scale.py benchmarks/tokio-receive/target/release/tcp-scale tcp-profile
 ```
+
+The next audit adds a sparse workload (one connection, 5 ms client pause
+before each request, 120 exchanges with warmup) to encourage actual readiness
+waits. It also measures untraced CPU usage for 1000 connections and 120,000
+total exchanges per sample using GNU time on the server only. Four rounds
+alternate the server order and report user/system CPU seconds, voluntary
+and involuntary context switches, and total server CPU ns per echo.
+Setup, warmup and teardown are included. CPU usage is not wall time, and
+the timed client runs in a separate process. Results are pending.

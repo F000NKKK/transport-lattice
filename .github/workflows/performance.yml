@@ -422,13 +422,15 @@ jobs:
           toolchain: "1.100"
       - name: Install Linux syscall profiler if needed
         run: |
-          if ! command -v strace; then
+          if ! command -v strace || ! test -x /usr/bin/time; then
             sudo apt-get update
-            sudo apt-get install -y strace
+            sudo apt-get install -y strace time
           fi
           strace -V
       - name: Profile server syscalls only
         run: |
+          ulimit -n 8192
+          export LC_ALL=C
           export CARGO_TARGET_DIR="$PWD/target/profile"
           cargo build --release --manifest-path benchmarks/tokio-receive/Cargo.toml --bin tcp-scale
           python benchmarks/tokio-receive/profile_tcp_scale.py "$CARGO_TARGET_DIR/release/tcp-scale" tcp-profile
