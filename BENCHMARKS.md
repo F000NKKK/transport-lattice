@@ -295,7 +295,9 @@ shortfall is not explained by traced syscall counts alone.
 The `Async revision comparison` workflow builds the unchanged Transport
 benchmark against two pinned Async Lattice source revisions (before and after
 the waiter lock optimization) using command-line Cargo patches in this
-standalone benchmark only. Every resolved Async package must come from the
+standalone benchmark only. Transport and the two Async revisions are checked
+out as sibling workspaces, not nested, so Cargo resolves each Async crate's
+inherited dependencies against its own workspace root. Every resolved Async package must come from the
 selected checkout at version 0.5.0; the shared benchmark lockfile must remain
 identical. Production manifests and release pins are unchanged.
 Both variants run on each Linux runner (reversed order across architectures),

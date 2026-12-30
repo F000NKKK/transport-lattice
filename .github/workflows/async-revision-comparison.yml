@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    working-directory: transport
+
 jobs:
   compare:
     strategy:
@@ -24,17 +28,20 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: transport
+          persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: F000NKKK/async-lattice
           ref: dbc8c5e22cd4dd9afc284d6ef26fd42143a001a6
-          path: .async-baseline
+          path: async-baseline
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: F000NKKK/async-lattice
           ref: 7715f57e60c6df1c65e1c29759497432ecfeeb82
-          path: .async-candidate
+          path: async-candidate
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -49,7 +56,7 @@ jobs:
             rustc -vV
             git rev-parse HEAD
             for variant in baseline candidate; do
-              echo "$variant $(git -C ".async-$variant" rev-parse HEAD)"
+              echo "$variant $(git -C "$GITHUB_WORKSPACE/async-$variant" rev-parse HEAD)"
             done
           } > async-comparison/environment.txt
           if ! command -v strace || ! test -x /usr/bin/time; then
@@ -65,7 +72,11 @@ jobs:
             output="$PWD/async-comparison/$variant"
             mkdir -p "$output"
             config="$output/patch.toml"
-            source="$PWD/.async-$variant"
+            source="$GITHUB_WORKSPACE/async-$variant"
+            # Never nest an Async workspace in the Transport workspace: Cargo
+            # must inherit the source crate dependencies from its own root.
+            cargo metadata --no-deps --format-version 1 --manifest-path "$source/Cargo.toml" > "$output/async-workspace.json"
+            python3 -c 'import json,sys; from pathlib import Path; assert Path(json.load(open(sys.argv[1]))["workspace_root"]).resolve() == Path(sys.argv[2]).resolve()' "$output/async-workspace.json" "$source"
             printf '[patch.crates-io]\n' > "$config"
             for crate in async-lattice async-lattice-core async-lattice-platform async-lattice-backend-native async-lattice-backend-linux async-lattice-backend-darwin async-lattice-backend-windows; do
               printf '%s = { path = "%s/crates/%s" }\n' "$crate" "$source" "$crate" >> "$config"
@@ -125,4 +136,4 @@ jobs:
         if: always()
         with:
           name: async-revision-comparison-${{ matrix.os }}
-          path: async-comparison/
+          path: transport/async-comparison/
