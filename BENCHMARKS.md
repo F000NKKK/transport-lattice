@@ -305,4 +305,34 @@ with the same benchmark code and profiling parameters. The artifacts retain
 revision IDs, environment, both lockfiles, metadata, throughput and RTT rounds,
 server-only syscall counts and untraced CPU data. Tokio serves as a control in
 each variant; separate sequential runs remain subject to scheduling noise.
-No performance improvement is asserted until these results are available.
+The [completed run 52685301960](https://github.com/F000NKKK/transport-lattice/actions/runs/52685301960)
+compared baseline `dbc8c5e` and candidate `7715f57` (lock optimization plus
+non-production test cleanup). Both jobs passed origin/lockfile checks and
+all measurements. At 1,000 connections:
+
+| Runner | Payload bytes | Lattice baseline echoes/s | Candidate echoes/s | Lattice change | Tokio control change | Control-normalized change | Lattice p99 change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| x86-64 | 64 | 156724 | 155780 | -0.60% | -0.60% | -0.01% | +6.48% |
+| x86-64 | 1200 | 143388 | 141496 | -1.32% | +3.83% | -4.96% | +10.74% |
+| ARM64 | 64 | 120898 | 121898 | +0.83% | +0.02% | +0.81% | -2.16% |
+| ARM64 | 1200 | 110779 | 113570 | +2.52% | +0.34% | +2.18% | -2.74% |
+
+Untraced Lattice server CPU ns/echo changed from 6458.333 to 6666.667
+on x86-64 and 8208.333 to 8000 on ARM64. Tokio changed from 4916.667
+to 5083.333 and 6166.667 to 6083.333. The sparse epoll_ctl count was
+243 vs 5 (Lattice/Tokio) in both revisions on both runners. The lock-only
+change does not establish a consistent throughput or CPU improvement.
+
+The automatic `revision-summary.csv` compares the medians of both revisions
+and the concurrent benchmark's Tokio control; it also validates and reports
+raw server CPU and syscall counts. The control-normalized delta is
+`100 * ((candidate_lattice / baseline_lattice) / (candidate_tokio / baseline_tokio) - 1)`.
+Positive values mean higher metric values (better for throughput, worse for
+latency/CPU/syscall counts). The ratio-of-ratios is a diagnostic for shared
+runner drift, not a significance test or proof of causation. Both variants
+remain sequential; more repeated blocks are needed to bound variance.
+
+```sh
+python3 benchmarks/tokio-receive/compare_async_revisions.py async-comparison revision-summary.csv
+```
+

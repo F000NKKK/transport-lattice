@@ -6,6 +6,8 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/async-revision-comparison.yml'
+      - 'benchmarks/tokio-receive/compare_async_revisions.py'
+      - 'benchmarks/tokio-receive/test_compare_async_revisions.py'
 
 permissions:
   contents: read
@@ -46,6 +48,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100"
+      - name: Verify comparison report
+        run: python3 -m unittest discover -s benchmarks/tokio-receive -p test_compare_async_revisions.py
       - name: Record environment and install profiler
         run: |
           set -euo pipefail
@@ -131,6 +135,8 @@ jobs:
             python3 benchmarks/tokio-receive/summarize_concurrency.py "$output/scale-rounds.csv" "$output/scale-summary.csv" --scale
             python3 benchmarks/tokio-receive/profile_tcp_scale.py "$binary" "$output/profile"
           done
+          python3 benchmarks/tokio-receive/compare_async_revisions.py async-comparison async-comparison/revision-summary.csv
+          cat async-comparison/revision-summary.csv
           git diff --exit-code
       - uses: actions/upload-artifact@v4
         if: always()
