@@ -1,0 +1,128 @@
+name: Async revision comparison
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/async-revision-comparison.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            order: baseline candidate
+          - os: ubuntu-24.04-arm
+            order: candidate baseline
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: F000NKKK/async-lattice
+          ref: dbc8c5e22cd4dd9afc284d6ef26fd42143a001a6
+          path: .async-baseline
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: F000NKKK/async-lattice
+          ref: 7715f57e60c6df1c65e1c29759497432ecfeeb82
+          path: .async-candidate
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100"
+      - name: Record environment and install profiler
+        run: |
+          set -euo pipefail
+          mkdir -p async-comparison
+          {
+            uname -a
+            lscpu
+            rustc -vV
+            git rev-parse HEAD
+            for variant in baseline candidate; do
+              echo "$variant $(git -C ".async-$variant" rev-parse HEAD)"
+            done
+          } > async-comparison/environment.txt
+          if ! command -v strace || ! test -x /usr/bin/time; then
+            sudo apt-get update
+            sudo apt-get install -y strace time
+          fi
+          strace -V >> async-comparison/environment.txt
+      - name: Build both revisions with a benchmark-only patch
+        run: |
+          set -euo pipefail
+          manifest=benchmarks/tokio-receive/Cargo.toml
+          for variant in baseline candidate; do
+            output="$PWD/async-comparison/$variant"
+            mkdir -p "$output"
+            config="$output/patch.toml"
+            source="$PWD/.async-$variant"
+            printf '[patch.crates-io]\n' > "$config"
+            for crate in async-lattice async-lattice-core async-lattice-platform async-lattice-backend-native async-lattice-backend-linux async-lattice-backend-darwin async-lattice-backend-windows; do
+              printf '%s = { path = "%s/crates/%s" }\n' "$crate" "$source" "$crate" >> "$config"
+            done
+            export CARGO_TARGET_DIR="$PWD/target/async-$variant"
+            # The first metadata call resolves the standalone benchmark lockfile.
+            # The second must use exactly that dependency graph.
+            locked=()
+            if [[ "$variant" == candidate ]]; then locked=(--locked); fi
+            cargo --config "$config" metadata "${locked[@]}" --format-version 1 --manifest-path "$manifest" > "$output/metadata.json"
+            python3 - "$output/metadata.json" "$source" <<'PY'
+          import json
+          from pathlib import Path
+          import sys
+
+          packages = json.loads(Path(sys.argv[1]).read_text())["packages"]
+          root = Path(sys.argv[2]).resolve()
+          actual = set()
+          for package in packages:
+              name = package["name"]
+              if not name.startswith("async-lattice"):
+                  continue
+              expected = root / "crates" / name / "Cargo.toml"
+              if (package["source"] is not None
+                      or Path(package["manifest_path"]).resolve() != expected
+                      or package["version"] != "0.5.0"):
+                  raise SystemExit(f"Unexpected Async package: {package['id']}")
+              if name in actual:
+                  raise SystemExit(f"Duplicate Async package: {name}")
+              actual.add(name)
+          required = {"async-lattice", "async-lattice-core", "async-lattice-platform",
+                      "async-lattice-backend-native", "async-lattice-backend-linux"}
+          if not required <= actual:
+              raise SystemExit(f"Missing Async packages: {required - actual}")
+          print("Verified patched Async packages:", sorted(actual))
+          PY
+            cargo --config "$config" build --locked --release --manifest-path "$manifest" --bin tcp-scale
+            cp benchmarks/tokio-receive/Cargo.lock "$output/Cargo.lock"
+          done
+          cmp async-comparison/baseline/Cargo.lock async-comparison/candidate/Cargo.lock
+      - name: Measure both revisions on the same runner
+        env:
+          VARIANT_ORDER: ${{ matrix.order }}
+        run: |
+          set -euo pipefail
+          ulimit -n 8192
+          export LC_ALL=C
+          for variant in $VARIANT_ORDER; do
+            output="async-comparison/$variant"
+            binary="$PWD/target/async-$variant/release/tcp-scale"
+            "$binary" | tee "$output/scale-rounds.csv"
+            python3 benchmarks/tokio-receive/summarize_concurrency.py "$output/scale-rounds.csv" "$output/scale-summary.csv" --scale
+            python3 benchmarks/tokio-receive/profile_tcp_scale.py "$binary" "$output/profile"
+          done
+          git diff --exit-code
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: async-revision-comparison-${{ matrix.os }}
+          path: async-comparison/

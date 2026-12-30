@@ -280,4 +280,27 @@ total exchanges per sample using GNU time on the server only. Four rounds
 alternate the server order and report user/system CPU seconds, voluntary
 and involuntary context switches, and total server CPU ns per echo.
 Setup, warmup and teardown are included. CPU usage is not wall time, and
-the timed client runs in a separate process. Results are pending.
+the timed client runs in a separate process. Results from [run 52360391946](https://github.com/F000NKKK/transport-lattice/actions/runs/52360391946):
+
+| Linux runner | Dense epoll_ctl (Lattice / Tokio) | Sparse epoll_ctl (Lattice / Tokio) | Untraced server CPU ns/echo (Lattice / Tokio) |
+| --- | ---: | ---: | ---: |
+| x86-64 | 217 / 203 | 243 / 5 | 11875 / 8750 |
+| ARM64 | 213 / 203 | 243 / 5 | 5541.667 / 3791.667 |
+
+Sparse interest churn is established for this workload; the dense throughput
+shortfall is not explained by traced syscall counts alone.
+
+### Isolating an Async revision
+
+The `Async revision comparison` workflow builds the unchanged Transport
+benchmark against two pinned Async Lattice source revisions (before and after
+the waiter lock optimization) using command-line Cargo patches in this
+standalone benchmark only. Every resolved Async package must come from the
+selected checkout at version 0.5.0; the shared benchmark lockfile must remain
+identical. Production manifests and release pins are unchanged.
+Both variants run on each Linux runner (reversed order across architectures),
+with the same benchmark code and profiling parameters. The artifacts retain
+revision IDs, environment, both lockfiles, metadata, throughput and RTT rounds,
+server-only syscall counts and untraced CPU data. Tokio serves as a control in
+each variant; separate sequential runs remain subject to scheduling noise.
+No performance improvement is asserted until these results are available.
